@@ -185,6 +185,7 @@ export default class JiraDashboard extends View {
   }
 
   programFor(tab) {
+    if (!tab) return null;
     const tabPanes = panes().filter((pane) => pane.tab === tab.id && pane.terminal);
     return tabPanes.find((pane) => pane.program?.agent)?.program ?? tabPanes[0]?.program ?? null;
   }
