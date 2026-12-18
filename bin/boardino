@@ -15,6 +15,7 @@ from pathlib import Path
 CONFIG = Path(os.environ.get("HERDR_JIRA_BOARDS", Path.home() / ".claude/herdr/jira-boards.json"))
 ARTIFACTS = Path(os.environ.get("BOARDINO_ARTIFACTS", Path.home() / ".claude/herdr/boardino/artifacts.json"))
 LOCAL_CONFIG = Path(os.environ.get("BOARDINO_LOCAL_CONFIG", Path.home() / ".claude/herdr/boardino/local.json"))
+CHATS = Path(os.environ.get("BOARDINO_CHATS", Path.home() / ".claude/herdr/boardino/chats.json"))
 
 
 def fail(message):
@@ -269,6 +270,71 @@ def local_config():
     return data if isinstance(data, dict) else {"artifactActions": []}
 
 
+def read_chats():
+    if not CHATS.exists():
+        return []
+    try:
+        data = json.loads(CHATS.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"invalid {CHATS}: {exc}") from exc
+    return data.get("chats", []) if isinstance(data, dict) else []
+
+
+def write_chats(chats):
+    try:
+        CHATS.parent.mkdir(parents=True, exist_ok=True)
+        CHATS.write_text(json.dumps({"chats": chats}, indent=2) + "\n")
+    except OSError as exc:
+        raise RuntimeError(f"cannot write {CHATS}: {exc}") from exc
+
+
+def chat_list(key):
+    return {"key": key or None, "chats": [c for c in read_chats() if not key or c.get("key") == key]}
+
+
+def chat_create(key, name, agent_key, agent, task):
+    if not key or not name or not agent_key:
+        raise RuntimeError("chat create requires --key, --name, and --agent-key")
+    chats = read_chats()
+    existing = next((c for c in chats if c.get("key") == key and c.get("name") == name and c.get("state") != "deleted"), None)
+    if existing:
+        return existing
+    chat = {
+        "id": f"{key}-chat-{uuid.uuid4().hex[:10]}",
+        "key": key,
+        "name": name,
+        "agentKey": agent_key,
+        "agent": agent or agent_key,
+        "task": task or "",
+        "state": "open",
+        "createdAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+    chats.append(chat)
+    write_chats(chats)
+    return chat
+
+
+def chat_update(chat_id, state=None):
+    chats = read_chats()
+    chat = next((c for c in chats if c.get("id") == chat_id), None)
+    if not chat:
+        raise RuntimeError(f"chat {chat_id!r} was not found")
+    if state:
+        chat["state"] = state
+    chat["updatedAt"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    write_chats(chats)
+    return chat
+
+
+def chat_delete(chat_id):
+    chats = read_chats()
+    kept = [c for c in chats if c.get("id") != chat_id]
+    if len(kept) == len(chats):
+        raise RuntimeError(f"chat {chat_id!r} was not found")
+    write_chats(kept)
+    return {"deleted": chat_id}
+
+
 def artifact_delete(artifact_id):
     if not artifact_id:
         raise RuntimeError("artifact delete requires --id")
@@ -282,7 +348,7 @@ def artifact_delete(artifact_id):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("boards", "sync", "view", "transition", "comment", "artifact", "local"))
+    parser.add_argument("command", choices=("boards", "sync", "view", "transition", "comment", "artifact", "chat", "local"))
     parser.add_argument("artifact_action", nargs="?", choices=("list", "get", "create", "update", "export", "delete"))
     parser.add_argument("--board")
     parser.add_argument("--key")
@@ -296,6 +362,9 @@ def main():
     parser.add_argument("--id")
     parser.add_argument("--content")
     parser.add_argument("--output")
+    parser.add_argument("--name")
+    parser.add_argument("--agent-key")
+    parser.add_argument("--state")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     config, boards = read_config()
@@ -336,6 +405,22 @@ def main():
                 result = artifact_delete(args.id)
             else:
                 raise RuntimeError("artifact requires list, get, create, update, export, or delete")
+            print(json.dumps(result))
+        except (RuntimeError, OSError) as exc:
+            fail(str(exc))
+        return
+    if args.command == "chat":
+        try:
+            if args.artifact_action == "list":
+                result = chat_list(args.key)
+            elif args.artifact_action == "create":
+                result = chat_create(args.key, args.name, args.agent_key, args.agent, args.body)
+            elif args.artifact_action == "update":
+                result = chat_update(args.id, args.state)
+            elif args.artifact_action == "delete":
+                result = chat_delete(args.id)
+            else:
+                raise RuntimeError("chat requires list, create, update, or delete")
             print(json.dumps(result))
         except (RuntimeError, OSError) as exc:
             fail(str(exc))

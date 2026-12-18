@@ -26,6 +26,8 @@ export default class JiraDashboard extends View {
     this.selectedArtifactId = null;
     this.localActions = [];
     this.notice = null;
+    this.chatRecords = [];
+    this.chatLoading = false;
     this.agents = [];
     this.loading = true;
     cx.spawn(async (cx) => {
@@ -40,8 +42,10 @@ export default class JiraDashboard extends View {
     this.load(cx);
     this.loadArtifacts(cx);
     this.loadLocalActions(cx);
+    this.loadChats(cx);
     cx.timer.every(REFRESH_MS, (cx) => {
       this.loadArtifacts(cx);
+      this.loadChats(cx);
       cx.notify();
     });
   }
@@ -92,6 +96,23 @@ export default class JiraDashboard extends View {
     });
   }
 
+  loadChats(cx) {
+    if (!this.key || this.chatLoading) return;
+    this.chatLoading = true;
+    cx.spawn(async (cx) => {
+      try {
+        const result = await exec(BIN(), ["chat", "list", "--key", this.key, "--json"], { timeout: 30000 });
+        if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
+        this.chatRecords = JSON.parse(result.stdout).chats ?? [];
+      } catch (e) {
+        this.chatRecords = [];
+      } finally {
+        this.chatLoading = false;
+        cx.notify();
+      }
+    });
+  }
+
   button(t, id, label, onClick) {
     return div().id(id).h(28).px(9).rounded(6).border_1().border_color(t.border).bg(t.raised)
       .text_size(11.5).text_color(t.foreground).flex().items_center().cursor_pointer()
@@ -135,10 +156,31 @@ export default class JiraDashboard extends View {
     const space = spaces().find((item) => item.active);
     const dashboardName = `${this.key} Dashboard`;
     const tabs = (space?.tabs ?? []).filter((tab) => tab.name.includes(this.key) && tab.name !== dashboardName);
+    const liveByName = new Map(tabs.map((tab) => [tab.name, tab]));
+    const records = this.chatRecords.map((record) => ({
+      record,
+      tab: liveByName.get(record.name) ?? null,
+      space,
+      name: record.name,
+      agentKey: record.agentKey,
+      agent: record.agent,
+      archived: record.state === "archived" || Boolean(liveByName.get(record.name)?.settled),
+    }));
+    const knownNames = new Set(records.map((chat) => chat.name));
+    const legacy = tabs.filter((tab) => !knownNames.has(tab.name)).map((tab) => ({
+      record: null,
+      tab,
+      space,
+      name: tab.name,
+      agentKey: null,
+      agent: null,
+      archived: Boolean(tab.settled),
+    }));
+    const all = [...records, ...legacy];
     return {
       space,
-      activeTabs: tabs.filter((tab) => !tab.settled),
-      archivedTabs: tabs.filter((tab) => tab.settled),
+      activeChats: all.filter((chat) => !chat.archived),
+      archivedChats: all.filter((chat) => chat.archived),
     };
   }
 
@@ -156,33 +198,83 @@ export default class JiraDashboard extends View {
   newChat(agent, cx) {
     const { space } = this.chats();
     if (!space) return;
-    const existing = space.tabs.filter((tab) => tab.name.startsWith(`${this.key} · ${agent.name}`)).length;
+    const existing = this.chatRecords.filter((chat) => chat.name.startsWith(`${this.key} · ${agent.name}`)).length;
     const suffix = existing ? ` ${existing + 1}` : "";
+    const name = `${this.key} · ${agent.name}${suffix}`;
     const title = this.data?.fields?.summary ?? this.p.title ?? this.key;
-    run("tab.new", {
-      space: space.id,
-      name: `${this.key} · ${agent.name}${suffix}`,
-      argv: agent.run,
-      task: `We are working on Jira ${this.key}: ${title}. Keep this chat focused on this item and its implementation, decisions, and artifacts. If you create a whiteboard, document, slideshow, spreadsheet, or HTML page, register it with Boardino using: ~/.claude/herdr/bin/boardino artifact create --key ${this.key} --kind <whiteboard|document|slideshow|spreadsheet|html> --title "..."`,
-      focus: false,
+    const task = `We are working on Jira ${this.key}: ${title}. Keep this chat focused on this item and its implementation, decisions, and artifacts. If you create a whiteboard, document, slideshow, spreadsheet, or HTML page, register it with Boardino using: ~/.claude/herdr/bin/boardino artifact create --key ${this.key} --kind <whiteboard|document|slideshow|spreadsheet|html> --title "..."`;
+    cx.spawn(async (cx) => {
+      try {
+        const result = await exec(BIN(), ["chat", "create", "--key", this.key, "--name", name, "--agent-key", agent.key, "--agent", agent.name, "--body", task, "--json"], { timeout: 30000 });
+        if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
+        const record = JSON.parse(result.stdout);
+        this.chatRecords = [...this.chatRecords.filter((chat) => chat.id !== record.id), record];
+        run("tab.new", {
+          space: space.id,
+          name,
+          argv: agent.run,
+          task,
+          focus: false,
+        });
+      } catch (e) {
+        this.notice = String(e?.message ?? e) || "Could not create chat record";
+      }
+      cx.notify();
     });
-    cx.notify();
   }
 
-  archiveChat(tab, cx) {
-    run("tab.settle", { id: tab.id });
+  updateChatRecord(chat, state, cx) {
+    if (!chat?.record) return;
+    cx.spawn(async (cx) => {
+      try {
+        const result = await exec(BIN(), ["chat", "update", "--id", chat.record.id, "--state", state, "--json"], { timeout: 30000 });
+        if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
+        const record = JSON.parse(result.stdout);
+        this.chatRecords = this.chatRecords.map((item) => item.id === record.id ? record : item);
+      } catch (e) {
+        this.notice = String(e?.message ?? e) || "Chat update failed";
+      }
+      cx.notify();
+    });
+  }
+
+  reopenChat(chat, cx) {
+    if (!chat) return;
+    if (chat.tab) return this.selectChat(chat.space, chat.tab);
+    const agent = this.agents.find((entry) => entry.key === chat.agentKey);
+    if (!agent || !chat.space) {
+      this.notice = `Agent ${chat.agentKey ?? "unknown"} is not available`;
+      cx.notify();
+      return;
+    }
+    run("tab.new", { space: chat.space.id, name: chat.name, argv: agent.run, task: chat.record?.task ?? `Resume work on Jira ${this.key}.`, focus: false });
+    this.updateChatRecord(chat, "open", cx);
+  }
+
+  archiveChat(chat, cx) {
+    if (chat.tab) run("tab.settle", { id: chat.tab.id });
+    this.updateChatRecord(chat, "archived", cx);
     cx.stop_propagation();
     cx.notify();
   }
 
-  restoreChat(tab, cx) {
-    run("tab.unsettle", { id: tab.id });
+  restoreChat(chat, cx) {
+    if (chat.tab) run("tab.unsettle", { id: chat.tab.id });
+    if (chat.record) this.updateChatRecord(chat, "open", cx);
+    else this.reopenChat(chat, cx);
     cx.stop_propagation();
     cx.notify();
   }
 
-  deleteChat(tab, cx) {
-    run("tab.close", { id: tab.id });
+  deleteChat(chat, cx) {
+    if (chat.tab) run("tab.close", { id: chat.tab.id });
+    if (chat.record) {
+      cx.spawn(async (cx) => {
+        await exec(BIN(), ["chat", "delete", "--id", chat.record.id, "--json"], { timeout: 30000 }).catch((e) => { this.notice = String(e?.message ?? e); });
+        this.chatRecords = this.chatRecords.filter((record) => record.id !== chat.record.id);
+        cx.notify();
+      });
+    }
     cx.stop_propagation();
     cx.notify();
   }
@@ -332,17 +424,20 @@ export default class JiraDashboard extends View {
       .child(this.artifactPreview(t, artifact));
   }
 
-  chatRow(t, space, tab) {
-    const program = this.programFor(tab);
-    const archived = Boolean(tab.settled);
-    return h_flex().id(`jira-chat-${tab.id}`).h(42).px(8).gap(8).rounded(6).bg(t.raised)
-      .hover((s) => s.bg(t.hover)).cursor_pointer().on_click(() => this.selectChat(space, tab))
+  chatRow(t, chat, cx) {
+    const tab = chat.tab;
+    const program = this.programFor(tab) ?? this.agents.find((agent) => agent.key === chat.agentKey);
+    const archived = Boolean(chat.archived);
+    const closed = !tab && !archived;
+    const id = chat.record?.id ?? tab?.id ?? chat.name.replace(/[^a-z0-9]+/gi, "-");
+    return h_flex().id(`boardino-chat-${id}`).h(42).px(8).gap(8).rounded(6).bg(t.raised)
+      .hover((s) => s.bg(t.hover)).cursor_pointer().on_click(() => closed ? this.reopenChat(chat, cx) : this.selectChat(chat.space, tab))
       .child(this.programIcon(program, 16, t.foreground))
       .child(v_flex().flex_1().min_w(0)
-        .child(div().truncate().text_size(12).text_color(t.foreground).child(tab.name))
-        .child(div().text_size(10.5).text_color(tab.status === "blocked" ? t.blocked : t.dim).child(tab.status ?? "idle")))
-      .child(this.iconButton(t, `jira-chat-${archived ? "restore" : "archive"}-${tab.id}`, "mods/workspace-chrome/archive.svg", archived ? "Restore chat" : "Archive chat", (_e, clickCx) => archived ? this.restoreChat(tab, clickCx) : this.archiveChat(tab, clickCx)))
-      .child(this.iconButton(t, `jira-chat-delete-${tab.id}`, "mods/board-strip/icons/trash-2.svg", "Delete chat", (_e, clickCx) => this.deleteChat(tab, clickCx)));
+        .child(div().truncate().text_size(12).text_color(t.foreground).child(chat.name))
+        .child(div().text_size(10.5).text_color(tab?.status === "blocked" ? t.blocked : t.dim).child(tab?.status ?? (closed ? "closed · click to reopen" : "idle"))))
+      .child(this.iconButton(t, `boardino-chat-${archived ? "restore" : "archive"}-${id}`, "mods/workspace-chrome/archive.svg", archived ? "Restore chat" : "Archive chat", (_e, clickCx) => archived ? this.restoreChat(chat, clickCx) : this.archiveChat(chat, clickCx)))
+      .child(this.iconButton(t, `boardino-chat-delete-${id}`, "mods/board-strip/icons/trash-2.svg", "Delete chat", (_e, clickCx) => this.deleteChat(chat, clickCx)));
   }
 
   artifactRow(t, artifact, index, cx) {
@@ -371,7 +466,7 @@ export default class JiraDashboard extends View {
     const title = fields.summary ?? this.p.title ?? this.key ?? "Jira item";
     const statusName = fields.status?.name ?? "Unknown";
     const assigneeName = fields.assignee?.displayName ?? "Unassigned";
-    const { space, activeTabs, archivedTabs } = this.chats();
+    const { space, activeChats, archivedChats } = this.chats();
     if (!d) {
       return v_flex().size_full().bg(t.background).items_center().justify_center().text_size(13)
         .text_color(this.error ? t.blocked : t.dim).child(this.error ?? (this.loading ? "Loading dashboard…" : "No Jira data"));
@@ -386,11 +481,11 @@ export default class JiraDashboard extends View {
     const newChatButtons = h_flex().gap(7).flex_wrap()
       .children(this.agents.map((agent) => this.agentButton(t, agent, (_e, clickCx) => this.newChat(agent, clickCx))));
     const chatList = v_flex().gap(7)
-      .children(activeTabs.map((tab) => this.chatRow(t, space, tab)))
-      .when(!activeTabs.length, (el) => el.child(div().text_size(12).text_color(t.dim).child("No active chats linked to this item yet.")))
-      .when(Boolean(archivedTabs.length), (el) => el
-        .child(div().pt(4).text_size(10.5).font_semibold().text_color(t.muted).child(`ARCHIVED · ${archivedTabs.length}`))
-        .children(archivedTabs.map((tab) => this.chatRow(t, space, tab))))
+      .children(activeChats.map((chat) => this.chatRow(t, chat, cx)))
+      .when(!activeChats.length, (el) => el.child(div().text_size(12).text_color(t.dim).child("No active chats linked to this item yet.")))
+      .when(Boolean(archivedChats.length), (el) => el
+        .child(div().pt(4).text_size(10.5).font_semibold().text_color(t.muted).child(`ARCHIVED · ${archivedChats.length}`))
+        .children(archivedChats.map((chat) => this.chatRow(t, chat, cx))))
       .child(newChatButtons);
     const chatSection = this.section(t, "AGENT CHATS", chatList);
     const artifactList = this.artifacts.length
@@ -404,7 +499,7 @@ export default class JiraDashboard extends View {
       .child(div().text_size(11.5).text_color(t.dim).child(`${statusName} · ${assigneeName}`));
     const dashboardTabs = h_flex().h(38).px(18).gap(4).items_center().flex_none().border_b(1).border_color(t.border)
       .child(this.subtab(t, "overview", "Overview", this.sectionId === "overview", () => this.showSection("overview", cx)))
-      .child(this.subtab(t, "chats", `Chats · ${activeTabs.length + archivedTabs.length}`, this.sectionId === "chats", () => this.showSection("chats", cx)))
+      .child(this.subtab(t, "chats", `Chats · ${activeChats.length + archivedChats.length}`, this.sectionId === "chats", () => this.showSection("chats", cx)))
       .child(this.subtab(t, "artifacts", `Artifacts · ${this.artifacts.length}`, this.sectionId === "artifacts", () => this.showSection("artifacts", cx)));
     const sectionBody = this.sectionId === "chats"
       ? v_flex().gap(18).child(chatSection).child(context)
