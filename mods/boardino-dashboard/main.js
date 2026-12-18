@@ -178,6 +178,27 @@ export default class JiraDashboard extends View {
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(onClick).child(label);
   }
 
+  workspaceTab(t, id, label, active, icon, onClick) {
+    return h_flex().id(`boardino-workspace-tab-${id}`).h(31).min_w(0).max_w(280).flex_none().px(10).gap(7).rounded(6)
+      .items_center().border_1().border_color(active ? t.input : "transparent")
+      .bg(active ? t.selected : t.background).text_size(11.5).text_color(active ? t.foreground : t.muted)
+      .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(onClick)
+      .child(icon)
+      .child(div().min_w(0).truncate().child(label));
+  }
+
+  workspaceTabBar(t, chats, cx) {
+    const tabs = [this.workspaceTab(t, "overview", `${this.key} Dashboard`, this.sectionId === "overview", svg("mods/strip-tabs/square-kanban.svg").size(13).flex_none().text_color(t.accent), () => this.showSection("overview", cx)))];
+    tabs.push(...chats.map((chat) => {
+      const id = this.chatId(chat);
+      const program = this.programFor(chat.tab) ?? this.agents.find((agent) => agent.key === chat.agentKey);
+      return this.workspaceTab(t, `chat-${id}`, chat.name, this.sectionId === "chats" && this.selectedChatId === id, this.programIcon(program, 13, t.foreground), (_e, clickCx) => this.selectChat(chat, clickCx));
+    }));
+    tabs.push(this.workspaceTab(t, "artifacts", `${this.key} Artifacts`, this.sectionId === "artifacts", svg("mods/workspace-chrome/file-text.svg").size(13).flex_none().text_color(t.accent), () => this.showSection("artifacts", cx)));
+    return h_flex().h(42).px(8).gap(4).items_center().flex_none().border_b(1).border_color(t.border)
+      .overflow_x_scrollbar().mode("always").children(tabs);
+  }
+
   agentButton(t, agent, onClick) {
     return h_flex().id(`jira-new-${agent.key}`).h(28).px(8).gap(6).rounded(6).border_1().border_color(t.border).bg(t.raised)
       .text_size(11.5).text_color(t.foreground).flex().items_center().cursor_pointer()
@@ -365,6 +386,7 @@ export default class JiraDashboard extends View {
 
   showSection(sectionId, cx) {
     this.sectionId = sectionId;
+    if (sectionId !== "chats") this.selectedChatId = null;
     cx?.notify();
   }
 
@@ -688,10 +710,6 @@ export default class JiraDashboard extends View {
       .child(div().text_size(11).font_semibold().text_color(t.muted).child("ITEM CONTEXT"))
       .child(div().text_size(12.5).text_color(t.foreground).child(title))
       .child(div().text_size(11.5).text_color(t.dim).child(d ? `${statusName} · ${assigneeName}` : (this.error ?? (this.loading ? "Loading Jira details…" : "Jira details unavailable"))));
-    const dashboardTabs = h_flex().h(38).px(18).gap(4).items_center().flex_none().border_b(1).border_color(t.border)
-      .child(this.subtab(t, "overview", "Overview", this.sectionId === "overview", () => this.showSection("overview", cx)))
-      .child(this.subtab(t, "chats", `Chats · ${activeChats.length + archivedChats.length}`, this.sectionId === "chats", () => this.showSection("chats", cx)))
-      .child(this.subtab(t, "artifacts", `Artifacts · ${this.artifacts.length}`, this.sectionId === "artifacts", () => this.showSection("artifacts", cx)));
     const sectionBody = this.sectionId === "chats"
       ? v_flex().gap(18).child(chatSection).child(context)
       : this.sectionId === "artifacts"
@@ -700,8 +718,8 @@ export default class JiraDashboard extends View {
     const body = v_flex().flex_1().min_h(0).overflow_y_scrollbar().mode("always").w_full().max_w(1100).px(24).py(22).gap(18)
       .child(sectionBody);
     return v_flex().id("boardino-dashboard").size_full().min_h(0).bg(t.background)
+      .child(this.workspaceTabBar(t, [...activeChats, ...archivedChats], cx))
       .child(header)
-      .child(dashboardTabs)
       .child(body);
   }
 }
