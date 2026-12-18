@@ -39,8 +39,8 @@ function nativeChatLayout(tree, chat) {
   const terminal = main.children.find((node) => node.id === "boardino-chat-terminal");
   const oldProps = rail?.content.props;
   if (!chat && !rail && !terminal) return nested !== -1;
-  if (chat && oldProps?.ownerTab === chat.tab && oldProps.chatId === chat.chatId
-      && terminal?.content.terminal === chat.address) return false;
+  if (chat && wrapper.hidden && oldProps?.ownerTab === chat.tab && oldProps.chatId === chat.chatId
+      && oldProps.chatName === (chat.chatName ?? "") && terminal?.content.terminal === chat.address) return false;
 
   main.children = main.children.filter((node) => node !== rail && node !== terminal);
   const originalHidden = rail ? oldProps.originalHidden : wrapper.hidden;
@@ -57,7 +57,8 @@ function nativeChatLayout(tree, chat) {
       id: "boardino-chat-tabs", type: "block", size: { px: 42 },
       content: { mod: "boardino-dashboard", props: {
         key: chat.key, title: chat.title ?? chat.key, nativeRail: true,
-        ownerTab: chat.tab, chatId: chat.chatId, originalHidden: originalHidden ?? null,
+        ownerTab: chat.tab, chatId: chat.chatId, chatName: chat.chatName ?? "", agentKey: chat.agentKey ?? "",
+        originalHidden: originalHidden ?? null,
       } },
     },
     { id: "boardino-chat-terminal", type: "block", content: { terminal: chat.address } },
@@ -113,14 +114,12 @@ export default class JiraBoardStrip extends View {
   syncNativeChat() {
     if (shared("layout") !== "boardino") return;
     const request = shared("boardino.nativeChat");
-    if (!request && this.nativeChatSignature === null) return;
+    if (!request && this.nativeChatMounted === false) return;
     const activeTab = focused()?.tab;
     const chat = activeTab && request?.tab === activeTab ? request : null;
-    const signature = chat ? JSON.stringify(chat) : null;
-    if (signature === this.nativeChatSignature) return;
     const tree = layout();
-    this.nativeChatSignature = signature;
     if (nativeChatLayout(tree, chat)) run("layout.set", { layout: tree });
+    this.nativeChatMounted = Boolean(chat);
   }
 
   refresh(cx, force = false) {

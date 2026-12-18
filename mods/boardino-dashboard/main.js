@@ -119,7 +119,10 @@ export default class JiraDashboard extends View {
     const machine = spaces().find((space) => space.id === this.dashboardSpaceId)?.machine;
     this.agents = (shared("new-menu.agents")?.[machine ?? ""] ?? []).filter((agent) => agent.installed);
     this.loading = !this.data;
-    if (this.p.nativeRail) return;
+    if (this.p.nativeRail) {
+      this.loadChats(cx);
+      return;
+    }
     cx.spawn(async (cx) => {
       try {
         const space = spaces().find((item) => item.active);
@@ -437,6 +440,11 @@ export default class JiraDashboard extends View {
       return;
     }
     const chatId = this.chatId(chat);
+    const current = shared("boardino.nativeChat");
+    if (this.p.nativeRail && current?.tab === tab && current.chatId === chatId) {
+      run("pane.focus", { terminal: current.address });
+      return;
+    }
     const token = `${tab}:${chatId}:${Date.now()}`;
     setShared("boardino.chatRequest", token);
     this.chatTerminalError = null;
@@ -451,7 +459,9 @@ export default class JiraDashboard extends View {
       try {
         const address = await pending;
         if (shared("boardino.chatRequest") !== token) return;
-        setShared("boardino.nativeChat", { tab, key: this.key, title: this.p.title, chatId, address });
+        setShared("boardino.nativeChat", {
+          tab, key: this.key, title: this.p.title, chatId, address, chatName: chat.name, agentKey: chat.agentKey,
+        });
       } catch (error) {
         if (shared("boardino.chatRequest") === token) {
           this.chatTerminalError = String(error?.message ?? error);
@@ -806,8 +816,12 @@ export default class JiraDashboard extends View {
     const t = theme();
     if (this.p.nativeRail) {
       const { activeChats, archivedChats } = this.chats();
+      const chats = [...activeChats, ...archivedChats];
+      if (!chats.some((chat) => this.chatId(chat) === this.p.chatId)) {
+        chats.push({ record: { id: this.p.chatId }, name: this.p.chatName || "Agent chat", agentKey: this.p.agentKey });
+      }
       return v_flex().size_full().bg(t.background)
-        .child(this.workspaceTabBar(t, [...activeChats, ...archivedChats], cx));
+        .child(this.workspaceTabBar(t, chats, cx));
     }
     const returning = shared("boardino.dashboardReturn");
     if (returning?.tab && returning.tab === this.dashboardTabId && returning.token !== this.returnToken) {
