@@ -10,6 +10,11 @@ directory is the single release bundle for them.
 
 Configure boards in the host-local Jira settings.
 
+Boardino caches each board overview locally and keeps stale cards visible while
+the next refresh runs. The overview uses one bulk Jira search; parent links for
+subtasks are hydrated afterward, and full issue details are fetched only when an
+item is opened.
+
 The dashboard tab is opened from an item’s details pane. It is designed to grow
 with linked Herdr agent chats and Boardino artifacts. The dashboard owns an
 internal Overview / Chats / Artifacts tab row; artifact previews stay inside

@@ -27,6 +27,11 @@ export default class JiraBoardStrip extends View {
     this.defaultId = null;
     this.selectedId = shared("jira.board") ?? null;
     this.data = null;
+    try {
+      const saved = JSON.parse(localStorage.getItem("jira.boardCache") ?? "{}");
+      this.boardCache = new Map(Object.entries(saved).filter(([, entry]) => entry?.data));
+    } catch { this.boardCache = new Map(); }
+    this.hydrating = new Set();
     this.loading = false;
     this.error = null;
     this.drag = null;
@@ -46,9 +51,10 @@ export default class JiraBoardStrip extends View {
     });
   }
 
-  refresh(cx) {
+  refresh(cx, force = false) {
     if (this.loading) return;
     this.loading = true;
+    let requestedId = this.selectedId;
     cx.spawn(async (cx) => {
       try {
         const listed = await exec(BIN(), ["boards", "--json"], { timeout: 30000 });
@@ -59,22 +65,90 @@ export default class JiraBoardStrip extends View {
         const next = shared("jira.board") ?? this.defaultId;
         if (next !== this.selectedId) this.selectedId = next;
         if (!this.selectedId) throw new Error("No Jira board is configured");
-        const result = await exec(BIN(), ["sync", "--board", this.selectedId, "--json"], { timeout: 120000 });
-        if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
-        this.data = JSON.parse(result.stdout);
-        const collapsed = { ...this.collapsed };
-        for (const column of this.data.columns ?? []) {
-          if (!(column.id in collapsed)) collapsed[column.id] = !(column.issues ?? []).length;
+        const boardId = this.selectedId;
+        requestedId = boardId;
+        const cached = this.boardCache.get(boardId);
+        if (!force && cached && Date.now() - cached.fetchedAt < POLL_MS) {
+          this.applyData(cached.data, boardId);
+          this.error = null;
+          this.loading = false;
+          this.hydrateParents(boardId, cached.data, cx);
+          cx.notify();
+          return;
         }
-        this.collapsed = collapsed;
-        localStorage.setItem("jira.collapsed", JSON.stringify(collapsed));
-        this.error = null;
-        const selected = this.boards.find((b) => b.id === this.selectedId);
-        if (selected) setShared("jira.board.name", selected.name);
+        const result = await exec(BIN(), ["sync", "--board", boardId, "--json"], { timeout: 120000 });
+        if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
+        const data = JSON.parse(result.stdout);
+        this.boardCache.set(boardId, { data, fetchedAt: Date.now() });
+        this.saveBoardCache();
+        if (this.selectedId === boardId) {
+          this.applyData(data, boardId);
+          this.error = null;
+        }
+        this.hydrateParents(boardId, data, cx);
       } catch (e) {
         this.error = String(e?.message ?? e) || "Jira sync failed";
       } finally {
         this.loading = false;
+        if (this.selectedId !== requestedId && this.selectedId) this.refresh(cx);
+        cx.notify();
+      }
+    });
+  }
+
+  saveBoardCache() {
+    try { localStorage.setItem("jira.boardCache", JSON.stringify(Object.fromEntries(this.boardCache))); } catch {}
+  }
+
+  applyData(data, boardId) {
+    if (this.selectedId !== boardId) return;
+    this.data = data;
+    const collapsed = { ...this.collapsed };
+    for (const column of data.columns ?? []) {
+      if (!(column.id in collapsed)) collapsed[column.id] = !(column.issues ?? []).length;
+    }
+    this.collapsed = collapsed;
+    localStorage.setItem("jira.collapsed", JSON.stringify(collapsed));
+    const selected = this.boards.find((b) => b.id === boardId);
+    if (selected) setShared("jira.board.name", selected.name);
+  }
+
+  hydrateParents(boardId, data, cx) {
+    if (data.parentHydrated || this.hydrating.has(boardId)) return;
+    const keys = [...new Set((data.columns ?? []).flatMap((column) => (column.issues ?? [])
+      .filter((issue) => issue.type?.toLowerCase() === "sub-task" && !issue.parent?.key)
+      .map((issue) => issue.key)))];
+    if (!keys.length) {
+      data.parentHydrated = true;
+      this.saveBoardCache();
+      return;
+    }
+    this.hydrating.add(boardId);
+    cx.spawn(async (cx) => {
+      try {
+        const result = await exec(BIN(), ["hydrate", "--board", boardId, "--keys", keys.join(","), "--json"], { timeout: 120000 });
+        if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
+        const hydrated = JSON.parse(result.stdout);
+        const parents = hydrated.parents ?? {};
+        const entry = this.boardCache.get(boardId);
+        const base = entry?.data ?? data;
+        const next = {
+          ...base,
+          parentHydrated: Boolean(hydrated.complete),
+          columns: (base.columns ?? []).map((column) => ({
+            ...column,
+            issues: (column.issues ?? []).map((issue) => Object.prototype.hasOwnProperty.call(parents, issue.key)
+              ? { ...issue, parent: parents[issue.key] }
+              : issue),
+          })),
+        };
+        this.boardCache.set(boardId, { data: next, fetchedAt: entry?.fetchedAt ?? Date.now() });
+        this.saveBoardCache();
+        if (this.selectedId === boardId) this.data = next;
+      } catch (e) {
+        if (this.selectedId === boardId) this.error = `Parent links unavailable: ${String(e?.message ?? e)}`;
+      } finally {
+        this.hydrating.delete(boardId);
         cx.notify();
       }
     });
@@ -84,7 +158,9 @@ export default class JiraBoardStrip extends View {
     this.selectedId = board.id;
     setShared("jira.board", board.id);
     setShared("jira.board.name", board.name);
-    this.data = null;
+    this.data = this.boardCache.get(board.id)?.data ?? null;
+    this.error = null;
+    cx.notify();
     this.refresh(cx);
   }
 
@@ -135,7 +211,9 @@ export default class JiraBoardStrip extends View {
       try {
         const result = await exec(BIN(), ["transition", "--key", drag.issue.key, "--status", target.transitionStatus, "--json"], { timeout: 120000 });
         if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
-        this.refresh(cx);
+        this.boardCache.delete(this.selectedId);
+        this.saveBoardCache();
+        this.refresh(cx, true);
       } catch (e) {
         this.error = `Move failed: ${String(e?.message ?? e)}`;
       } finally {
@@ -177,8 +255,8 @@ export default class JiraBoardStrip extends View {
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .cursor_pointer().on_click(() => this.select(board, cx))
       .child(svg("mods/strip-tabs/square-kanban.svg").size(13))
-      .child(div().flex_1().truncate().child(board.name))
-      .child(div().text_size(10).text_color(t.dim).child(board.project ?? ""));
+      .child(div().flex_1().min_w(0).truncate().text_size(10.5).child(board.name))
+      .child(div().text_size(9).text_color(t.dim).child(board.project ?? ""));
   }
 
   boardsView(t, status, cx) {
@@ -292,7 +370,7 @@ export default class JiraBoardStrip extends View {
     const t = theme();
     const boardName = this.data?.board?.name ?? shared("jira.board.name") ?? "Standup";
     const columns = this.data?.columns ?? [];
-    const status = this.transitioning ? `Moving ${this.transitioning}…` : this.loading ? "Checking Jira…" : this.error ? "Jira check failed" : `Jira checked ${ago(this.data?.checked)}`;
+    const status = this.transitioning ? `Moving ${this.transitioning}…` : this.loading ? (this.data ? "Refreshing Jira…" : "Checking Jira…") : this.hydrating.has(this.selectedId) ? "Linking subtasks…" : this.error ? "Jira check failed" : `Jira checked ${ago(this.data?.checked)}`;
     return h_flex().id("boardino-board-strip").size_full().h_full().min_w(0).min_h(0).gap(8).px(8).py(6)
       .bg(t.canvas).text_color(t.foreground)
       .on_window_mouse_move((event, moveCx) => {

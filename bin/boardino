@@ -2,6 +2,7 @@
 """Read-only Jira board data for the boardino bottom strip."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 import shutil
@@ -93,12 +94,6 @@ def sync(board):
     )
     issues = raw.get("issues", []) if isinstance(raw, dict) else raw
     normalized = [normalize(i) for i in issues if i.get("key")]
-    for issue in normalized:
-        if issue["type"].lower() == "sub-task" and not issue.get("parent"):
-            try:
-                issue["parent"] = parent_for(issue["key"])
-            except (RuntimeError, subprocess.SubprocessError):
-                issue["parent"] = None
     columns = []
     exact = {}
     for column in board.get("columns", []):
@@ -124,6 +119,7 @@ def sync(board):
         "checked": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "columns": columns,
         "total": len(normalized),
+        "parentHydrated": not any(i["type"].lower() == "sub-task" and not i.get("parent") for i in normalized),
     }
 
 
@@ -145,6 +141,32 @@ def parent_for(key):
     return {
         "key": parent.get("key") or "",
         "title": (parent.get("fields") or {}).get("summary") or "",
+    }
+
+
+def hydrate(board, keys):
+    requested = list(dict.fromkeys(key.strip() for key in (keys or []) if key and key.strip()))
+    parents = {}
+    errors = {}
+
+    def load(key):
+        try:
+            return key, parent_for(key), None
+        except (RuntimeError, subprocess.SubprocessError) as exc:
+            return key, None, str(exc)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(load, key) for key in requested]
+        for future in as_completed(futures):
+            key, parent, error = future.result()
+            parents[key] = parent
+            if error:
+                errors[key] = error
+    return {
+        "board": {"id": board["id"], "boardId": board["boardId"], "name": board["name"], "project": board.get("project", "")},
+        "parents": parents,
+        "errors": errors,
+        "complete": not errors,
     }
 
 
@@ -421,7 +443,7 @@ def artifact_delete(artifact_id):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("boards", "sync", "view", "transition", "comment", "artifact", "chat", "local"))
+    parser.add_argument("command", choices=("boards", "sync", "hydrate", "view", "transition", "comment", "artifact", "chat", "local"))
     parser.add_argument("artifact_action", nargs="?", choices=("list", "get", "create", "update", "export", "delete", "discover"))
     parser.add_argument("--board")
     parser.add_argument("--key")
@@ -440,6 +462,7 @@ def main():
     parser.add_argument("--state")
     parser.add_argument("--resume-id")
     parser.add_argument("--after-ms", type=int)
+    parser.add_argument("--keys")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     config, boards = read_config()
@@ -510,7 +533,10 @@ def main():
         return
     board = get_board(boards, args.board or config.get("default", boards[0]["id"]))
     try:
-        print(json.dumps(sync(board)))
+        if args.command == "hydrate":
+            print(json.dumps(hydrate(board, (args.keys or "").split(","))))
+        else:
+            print(json.dumps(sync(board)))
     except (RuntimeError, subprocess.SubprocessError) as exc:
         fail(str(exc))
 
