@@ -33,6 +33,7 @@ export default class JiraBoardStrip extends View {
       this.boardCache = new Map(Object.entries(saved).filter(([, entry]) => entry?.version === CACHE_VERSION && entry?.data));
     } catch { this.boardCache = new Map(); }
     this.hydrating = new Set();
+    this.refreshingBoards = new Set();
     this.loading = false;
     this.error = null;
     this.drag = null;
@@ -99,6 +100,32 @@ export default class JiraBoardStrip extends View {
 
   saveBoardCache() {
     try { localStorage.setItem("jira.boardCache", JSON.stringify(Object.fromEntries(this.boardCache))); } catch {}
+  }
+
+  syncBoard(board, cx) {
+    if (!board?.id || this.refreshingBoards.has(board.id)) return;
+    this.refreshingBoards.add(board.id);
+    if (this.selectedId === board.id) this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const result = await exec(BIN(), ["sync", "--board", board.id, "--json"], { timeout: 120000 });
+        if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
+        const data = JSON.parse(result.stdout);
+        this.boardCache.set(board.id, { version: CACHE_VERSION, data, fetchedAt: Date.now() });
+        this.saveBoardCache();
+        if (this.selectedId === board.id) {
+          this.applyData(data, board.id);
+          this.error = null;
+        }
+        this.hydrateParents(board.id, data, cx);
+      } catch (e) {
+        if (this.selectedId === board.id) this.error = `Jira sync failed: ${String(e?.message ?? e)}`;
+      } finally {
+        this.refreshingBoards.delete(board.id);
+        cx.notify();
+      }
+    });
   }
 
   applyData(data, boardId) {
@@ -253,6 +280,7 @@ export default class JiraBoardStrip extends View {
 
   boardButton(t, board, cx) {
     const active = board.id === this.selectedId;
+    const syncing = this.refreshingBoards.has(board.id);
     if (this.boardsCollapsed) {
       return h_flex().id(`jira-board-${board.id}`).size(30).flex_none().items_center().justify_center().rounded(6)
         .bg(active ? t.selected : t.chrome).text_color(active ? t.foreground : t.muted)
@@ -267,7 +295,11 @@ export default class JiraBoardStrip extends View {
       .cursor_pointer().on_click(() => this.select(board, cx))
       .child(svg("mods/strip-tabs/square-kanban.svg").size(13))
       .child(div().flex_1().min_w(0).truncate().text_size(10.5).child(board.name))
-      .child(div().text_size(9).text_color(t.dim).child(board.project ?? ""));
+      .child(div().text_size(9).text_color(t.dim).child(board.project ?? ""))
+      .child(h_flex().id(`jira-board-sync-${board.id}`).size(20).flex_none().items_center().justify_center().rounded(4)
+        .hover((s) => s.bg(t.hover)).cursor_pointer().tooltip(syncing ? `Syncing ${board.name}…` : `Sync ${board.name}`)
+        .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.syncBoard(board, clickCx); })
+        .child(div().font_family("JetBrains Mono").text_size(12).text_color(syncing ? t.accent : t.dim).child(syncing ? "…" : "↻")));
   }
 
   boardsView(t, status, cx) {
@@ -381,7 +413,7 @@ export default class JiraBoardStrip extends View {
     const t = theme();
     const boardName = this.data?.board?.name ?? shared("jira.board.name") ?? "Standup";
     const columns = this.data?.columns ?? [];
-    const status = this.transitioning ? `Moving ${this.transitioning}…` : this.loading ? (this.data ? "Refreshing Jira…" : "Checking Jira…") : this.hydrating.has(this.selectedId) ? "Linking subtasks…" : this.error ? "Jira check failed" : `Jira checked ${ago(this.data?.checked)}`;
+    const status = this.transitioning ? `Moving ${this.transitioning}…` : this.loading ? (this.data ? "Refreshing Jira…" : "Checking Jira…") : this.refreshingBoards.has(this.selectedId) ? "Syncing Jira…" : this.hydrating.has(this.selectedId) ? "Linking subtasks…" : this.error ? "Jira check failed" : `Jira checked ${ago(this.data?.checked)}`;
     return h_flex().id("boardino-board-strip").size_full().h_full().min_w(0).min_h(0).gap(8).px(8).py(6)
       .bg(t.canvas).text_color(t.foreground)
       .on_window_mouse_move((event, moveCx) => {
