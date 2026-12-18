@@ -9,6 +9,21 @@ const REFRESH_MS = 5000;
 const DASHBOARD_CACHE_KEY = "boardino.dashboardCache";
 const MAX_DASHBOARD_CACHE = 40;
 const CHAT_READ_MS = 600;
+const FALLBACK_AGENT_RUNS = {
+  claude: ["claude"],
+  codex: ["codex", "--no-daemon"],
+  pi: ["pi"],
+  opencode: ["opencode"],
+  cursor: ["agent"],
+  copilot: ["copilot"],
+  gemini: ["gemini"],
+  grok: ["grok"],
+  antigravity: ["agy"],
+};
+
+function normalizedAgentKey(value) {
+  return String(value ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
 
 function parseJson(stdout) {
   const text = String(stdout ?? "").trim();
@@ -406,8 +421,16 @@ export default class JiraDashboard extends View {
     return this.chatSessions.get(id);
   }
 
+  agentFor(chat) {
+    const wanted = normalizedAgentKey(chat?.agentKey ?? chat?.agent);
+    const found = this.agents.find((agent) => normalizedAgentKey(agent.key) === wanted || normalizedAgentKey(agent.name) === wanted);
+    if (found) return found;
+    const run = FALLBACK_AGENT_RUNS[wanted] ?? (wanted ? [wanted] : null);
+    return run ? { key: wanted, name: chat?.agent ?? chat?.agentKey ?? wanted, run, installed: true } : null;
+  }
+
   embeddedCommand(chat) {
-    const agent = this.agents.find((entry) => entry.key === chat?.agentKey);
+    const agent = this.agentFor(chat);
     if (!agent) return null;
     const base = this.resumeArgv(agent, chat.record?.resumeId) ?? (Array.isArray(agent.run) ? agent.run : [agent.run]);
     const commandParts = chat.record?.resumeId ? base : [...base, chat.record?.task ?? `Work on Jira ${this.key}.`];
