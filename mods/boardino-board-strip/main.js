@@ -422,6 +422,10 @@ export default class JiraBoardStrip extends View {
     const laneWidth = expandedCount && this.lanesWidth > 0
       ? Math.max(LANE_W, Math.floor(availableLaneWidth / expandedCount))
       : LANE_W;
+    const contentWidth = columns.length
+      ? expandedCount * laneWidth + collapsedCount * 30 + Math.max(0, columns.length - 1) * LANE_GAP
+      : 0;
+    const overflowing = this.lanesWidth > 0 && contentWidth > this.lanesWidth + 1;
     const status = this.transitioning ? `Moving ${this.transitioning}…` : this.loading ? (this.data ? "Refreshing Jira…" : "Checking Jira…") : this.refreshingBoards.has(this.selectedId) ? "Syncing Jira…" : this.hydrating.has(this.selectedId) ? "Linking subtasks…" : this.error ? "Jira check failed" : `Jira checked ${ago(this.data?.checked)}`;
     return h_flex().id("boardino-board-strip").size_full().h_full().min_w(0).min_h(0).gap(8).px(8).py(6)
       .bg(t.canvas).text_color(t.foreground)
@@ -441,6 +445,8 @@ export default class JiraBoardStrip extends View {
       .on_window_mouse_up("left", (_event, upCx) => this.finishDrag(upCx))
       .child(this.boardsView(t, status, cx))
       .child(h_flex().id("jira-lanes").h_full().flex_1().min_w(0).min_h(0).gap(LANE_GAP).overflow_x_scrollbar()
+        .scroll_size(Math.max(1, contentWidth), 1)
+        .when(overflowing, (el) => el.mode("always"))
         .on_size_change((size, sizeCx) => {
           if (this.lanesWidth !== size.width) {
             this.lanesWidth = size.width;
