@@ -272,12 +272,12 @@ export default class JiraDashboard extends View {
 
   workspaceTabBar(t, chats, cx) {
     const tabs = [this.workspaceTab(t, "overview", `${this.key} Dashboard`, this.sectionId === "overview", svg("mods/strip-tabs/square-kanban.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("overview", clickCx))];
+    tabs.push(this.workspaceTab(t, "artifacts", `${this.key} Artifacts`, this.sectionId === "artifacts", svg("mods/workspace-chrome/file-text.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("artifacts", clickCx)));
     tabs.push(...chats.map((chat) => {
       const id = this.chatId(chat);
       const program = this.programFor(chat.tab) ?? this.agents.find((agent) => agent.key === chat.agentKey);
       return this.workspaceTab(t, `chat-${id}`, chat.name, this.sectionId === "chats" && this.selectedChatId === id, this.programIcon(program, 13, t.foreground), (_e, clickCx) => this.selectChat(chat, clickCx));
     }));
-    tabs.push(this.workspaceTab(t, "artifacts", `${this.key} Artifacts`, this.sectionId === "artifacts", svg("mods/workspace-chrome/file-text.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("artifacts", clickCx)));
     return h_flex().h(42).px(8).gap(4).items_center().flex_none().border_b(1).border_color(t.border)
       .overflow_x_scrollbar().mode("always").children(tabs);
   }
@@ -452,10 +452,6 @@ export default class JiraDashboard extends View {
         const address = await pending;
         if (shared("boardino.chatRequest") !== token) return;
         setShared("boardino.nativeChat", { tab, key: this.key, title: this.p.title, chatId, address });
-        if (!this.p.nativeRail) {
-          this.selectedChatId = null;
-          this.sectionId = "overview";
-        }
       } catch (error) {
         if (shared("boardino.chatRequest") === token) {
           this.chatTerminalError = String(error?.message ?? error);
@@ -475,7 +471,8 @@ export default class JiraDashboard extends View {
 
   chatWorkspace(t) {
     return div().text_size(11).text_color(this.chatTerminalError ? t.blocked : t.dim)
-      .child(this.chatTerminalError ?? "Starting terminal…");
+      .child(this.chatTerminalError ?? (shared("boardino.nativeChat")?.chatId === this.selectedChatId
+        ? "Attaching native terminal…" : "Starting terminal…"));
   }
 
   newChat(agent, cx) {
