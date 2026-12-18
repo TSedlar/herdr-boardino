@@ -96,8 +96,6 @@ export default class JiraDashboard extends View {
     this.p = props() ?? {};
     this.key = this.p.key;
     this.dashboardSpaceId = spaces().find((item) => item.active)?.id ?? null;
-    const dashboardPane = this.findDashboardPane();
-    this.dashboardTabId = this.p.ownerTab ?? dashboardPane?.tab ?? null;
     this.chatSessions = new Map();
     this.chatTerminalError = null;
     this.dashboardCache = readDashboardCache();
@@ -143,23 +141,13 @@ export default class JiraDashboard extends View {
     });
   }
 
-  findDashboardPane() {
-    const direct = this.p?.pane ? panes().find((pane) => pane.pane === this.p.pane) : null;
-    if (direct) return direct;
-    const allSpaces = spaces();
-    const preferredSpaces = [
-      allSpaces.find((space) => space.id === this.dashboardSpaceId),
-      allSpaces.find((space) => space.active),
-      ...allSpaces,
-    ].filter(Boolean).filter((space, index, list) => list.findIndex((item) => item.id === space.id) === index);
-    const dashboardName = `${this.key} Dashboard`;
-    const dashboardTab = preferredSpaces
-      .flatMap((space) => (space.tabs ?? []).map((tab) => ({ tab, space })))
-      .find(({ tab }) => tab.name === dashboardName && tab.active)
-      ?? preferredSpaces.flatMap((space) => (space.tabs ?? []).map((tab) => ({ tab, space })))
-        .find(({ tab }) => tab.name === dashboardName);
-    if (!dashboardTab) return null;
-    return panes().find((pane) => pane.mod === "boardino-dashboard" && pane.tab === dashboardTab.tab.id) ?? null;
+  activeDashboardTab() {
+    const space = spaces().find((item) => item.active);
+    const tab = space?.tabs.find((item) => item.active);
+    if (!tab) return null;
+    if (this.p.nativeRail) return tab.id === this.p.ownerTab ? tab : null;
+    const pane = panes().find((item) => item.tab === tab.id && item.mod === "boardino-dashboard");
+    return pane && (!this.p.pane || pane.pane === this.p.pane) ? tab : null;
   }
 
   load(cx) {
@@ -434,7 +422,7 @@ export default class JiraDashboard extends View {
       this.chatTerminalError = "Switch to the Boardino layout to open this chat.";
       return;
     }
-    const tab = this.dashboardTabId ?? this.findDashboardPane()?.tab;
+    const tab = this.activeDashboardTab()?.id;
     if (!tab) {
       this.chatTerminalError = "Could not locate the issue dashboard.";
       return;
@@ -573,7 +561,7 @@ export default class JiraDashboard extends View {
 
   showSection(sectionId, cx) {
     if (this.p.nativeRail) {
-      setShared("boardino.dashboardReturn", { tab: this.dashboardTabId, sectionId, token: Date.now() });
+      setShared("boardino.dashboardReturn", { tab: this.p.ownerTab, sectionId, token: Date.now() });
     }
     this.sectionId = sectionId;
     if (sectionId !== "chats") this.selectedChatId = null;
@@ -824,7 +812,7 @@ export default class JiraDashboard extends View {
         .child(this.workspaceTabBar(t, chats, cx));
     }
     const returning = shared("boardino.dashboardReturn");
-    if (returning?.tab && returning.tab === this.dashboardTabId && returning.token !== this.returnToken) {
+    if (returning?.tab && returning.tab === this.activeDashboardTab()?.id && returning.token !== this.returnToken) {
       this.returnToken = returning.token;
       this.sectionId = returning.sectionId;
     }
