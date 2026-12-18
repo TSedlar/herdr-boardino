@@ -40,7 +40,7 @@ export default class JiraDashboard extends View {
     this.key = this.p.key;
     this.dashboardSpaceId = spaces().find((item) => item.active)?.id ?? null;
     this.sessionSpaceName = "Boardino Sessions";
-    const dashboardPane = panes().find((pane) => pane.pane === this.p.pane);
+    const dashboardPane = this.findDashboardPane();
     this.dashboardPaneId = dashboardPane?.pane ?? this.p.pane ?? null;
     this.dashboardTabId = dashboardPane?.tab ?? null;
     this.terminalPaneId = null;
@@ -81,6 +81,14 @@ export default class JiraDashboard extends View {
       this.loadChats(cx);
       cx.notify();
     });
+  }
+
+  findDashboardPane() {
+    const direct = this.p?.pane ? panes().find((pane) => pane.pane === this.p.pane) : null;
+    if (direct) return direct;
+    const dashboardTab = spaces().flatMap((space) => space.tabs ?? [])
+      .find((tab) => tab.name === `${this.key} Dashboard`);
+    return panes().find((pane) => pane.mod === "boardino-dashboard" && (!dashboardTab || pane.tab === dashboardTab.id)) ?? null;
   }
 
   load(cx) {
@@ -332,6 +340,13 @@ export default class JiraDashboard extends View {
   }
 
   dashboardTerminalPane() {
+    if (!this.dashboardTabId) {
+      const dashboardPane = this.findDashboardPane();
+      if (dashboardPane) {
+        this.dashboardPaneId = dashboardPane.pane;
+        this.dashboardTabId = dashboardPane.tab;
+      }
+    }
     if (!this.dashboardTabId) return null;
     const pane = panes().find((item) => item.tab === this.dashboardTabId && item.terminal);
     if (pane) this.terminalPaneId = pane.pane;
