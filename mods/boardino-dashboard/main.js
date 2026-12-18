@@ -227,6 +227,21 @@ export default class JiraDashboard extends View {
           "{artifactZip}": zipPath,
         };
         const replace = (value) => Object.entries(replacements).reduce((out, [from, to]) => String(out).split(from).join(to), value);
+        if (action.agent) {
+          const agent = this.agents.find((entry) => entry.key === action.agent);
+          const space = spaces().find((entry) => entry.active);
+          if (!agent || !space) throw new Error(`Agent ${action.agent} is not available`);
+          run("tab.new", {
+            space: space.id,
+            name: `${artifact.key} · ${action.label}`,
+            argv: agent.run,
+            task: replace(action.task ?? `Use the configured MCP integration to process Boardino artifact {artifactId}. The self-contained export is at {artifactZip}.`),
+            focus: false,
+          });
+          this.notice = `Started ${action.label}`;
+          cx.notify();
+          return;
+        }
         const command = Array.isArray(action.command) ? action.command[0] : action.command;
         const args = [...(Array.isArray(action.command) ? action.command.slice(1) : []), ...(action.args ?? [])].map(replace);
         const result = await exec(command, args, { timeout: action.timeout ?? 120000 });
