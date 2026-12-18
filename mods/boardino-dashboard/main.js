@@ -182,7 +182,7 @@ export default class JiraDashboard extends View {
 
   workspaceTab(t, id, label, active, icon, onClick) {
     return h_flex().id(`boardino-workspace-tab-${id}`).h(31).min_w(0).max_w(280).flex_none().px(10).gap(7).rounded(6)
-      .items_center().border_1().border_color(active ? t.input : "transparent")
+      .items_center().border_1().border_color(active ? t.input : t.background)
       .bg(active ? t.selected : t.background).text_size(11.5).text_color(active ? t.foreground : t.muted)
       .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(onClick)
       .child(icon)
