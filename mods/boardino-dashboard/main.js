@@ -38,6 +38,8 @@ export default class JiraDashboard extends View {
   init(_props, cx) {
     this.p = props() ?? {};
     this.key = this.p.key;
+    this.dashboardSpaceId = spaces().find((item) => item.active)?.id ?? null;
+    this.sessionSpaceName = "Boardino Sessions";
     this.dashboardCache = readDashboardCache();
     const cached = this.dashboardCache.get(this.key) ?? {};
     this.data = cached.data ?? null;
@@ -226,24 +228,27 @@ export default class JiraDashboard extends View {
   }
 
   chats() {
-    const space = spaces().find((item) => item.active);
+    const allSpaces = spaces();
+    const space = allSpaces.find((item) => item.id === this.dashboardSpaceId) ?? allSpaces.find((item) => item.active);
     const dashboardName = `${this.key} Dashboard`;
-    const tabs = (space?.tabs ?? []).filter((tab) => tab.name.includes(this.key) && tab.name !== dashboardName);
-    const liveByName = new Map(tabs.map((tab) => [tab.name, tab]));
+    const tabEntries = allSpaces.flatMap((item) => (item.tabs ?? [])
+      .filter((tab) => String(tab.name ?? "").includes(this.key) && tab.name !== dashboardName)
+      .map((tab) => ({ tab, space: item })));
+    const liveByName = new Map(tabEntries.map((entry) => [entry.tab.name, entry]));
     const records = this.chatRecords.map((record) => ({
       record,
-      tab: liveByName.get(record.name) ?? null,
-      space,
+      tab: liveByName.get(record.name)?.tab ?? null,
+      space: liveByName.get(record.name)?.space ?? space,
       name: record.name,
       agentKey: record.agentKey,
       agent: record.agent,
       archived: record.state === "archived" || Boolean(liveByName.get(record.name)?.settled),
     }));
     const knownNames = new Set(records.map((chat) => chat.name));
-    const legacy = tabs.filter((tab) => !knownNames.has(tab.name)).map((tab) => ({
+    const legacy = tabEntries.filter(({ tab }) => !knownNames.has(tab.name)).map(({ tab, space: tabSpace }) => ({
       record: null,
       tab,
-      space,
+      space: tabSpace,
       name: tab.name,
       agentKey: null,
       agent: null,
@@ -255,6 +260,40 @@ export default class JiraDashboard extends View {
       activeChats: all.filter((chat) => !chat.archived),
       archivedChats: all.filter((chat) => chat.archived),
     };
+  }
+
+  sessionSpace() {
+    return spaces().find((item) => item.name === this.sessionSpaceName) ?? null;
+  }
+
+  launchAgentInBackground(chat, agent, task, cx) {
+    if (!chat || !agent) return;
+    const start = (space) => {
+      if (!space) {
+        this.notice = "Could not create the Boardino session space.";
+        cx.notify();
+        return;
+      }
+      run("tab.new", {
+        space: space.id,
+        name: chat.name,
+        argv: this.resumeArgv(agent, chat.record?.resumeId) ?? agent.run,
+        ...(chat.record?.resumeId ? {} : { task }),
+        focus: false,
+      });
+      this.notice = `Started ${chat.name} in Boardino.`;
+      cx.notify();
+    };
+    const existing = this.sessionSpace();
+    if (existing) return start(existing);
+    run("space.new", { name: this.sessionSpaceName, focus: false });
+    const waitForSpace = (attempt = 0) => {
+      const space = this.sessionSpace();
+      if (space) return start(space);
+      if (attempt >= 8) return start(null);
+      cx.timer.after(250, () => waitForSpace(attempt + 1));
+    };
+    waitForSpace();
   }
 
   programFor(tab) {
@@ -282,8 +321,6 @@ export default class JiraDashboard extends View {
   }
 
   newChat(agent, cx) {
-    const { space } = this.chats();
-    if (!space) return;
     const existing = this.chatRecords.filter((chat) => chat.name.startsWith(`${this.key} · ${agent.name}`)).length;
     const suffix = existing ? ` ${existing + 1}` : "";
     const name = `${this.key} · ${agent.name}${suffix}`;
@@ -298,13 +335,7 @@ export default class JiraDashboard extends View {
         this.selectedChatId = this.chatId({ record, name });
         this.sectionId = "chats";
         this.saveCache();
-        run("tab.new", {
-          space: space.id,
-          name,
-          argv: agent.run,
-          task,
-          focus: false,
-        });
+        this.launchAgentInBackground({ record, name }, agent, task, cx);
         this.discoverChatSession(record, Date.now(), cx);
       } catch (e) {
         this.notice = String(e?.message ?? e) || "Could not create chat record";
@@ -337,20 +368,12 @@ export default class JiraDashboard extends View {
       return;
     }
     const agent = this.agents.find((entry) => entry.key === chat.agentKey);
-    if (!agent || !chat.space) {
+    if (!agent) {
       this.notice = `Agent ${chat.agentKey ?? "unknown"} is not available`;
       cx.notify();
       return;
     }
-    const resumeArgv = this.resumeArgv(agent, chat.record?.resumeId);
-    run("tab.new", {
-      space: chat.space.id,
-      name: chat.name,
-      argv: resumeArgv ?? agent.run,
-      ...(resumeArgv ? {} : { task: chat.record?.task ?? `Resume work on Jira ${this.key}.` }),
-      focus: false,
-    });
-    this.notice = resumeArgv ? `Resuming ${chat.name}` : `Started a new ${agent.name} session; its previous session was not found.`;
+    this.launchAgentInBackground(chat, agent, chat.record?.task ?? `Resume work on Jira ${this.key}.`, cx);
     this.updateChatRecord(chat, "open", cx);
   }
 
@@ -562,7 +585,7 @@ export default class JiraDashboard extends View {
         .child(div().text_size(11).text_color(t.dim).child("Chat entries open inside this dashboard. The Herdr terminal stays in the background until you explicitly focus it."));
     }
     const program = this.programFor(chat.tab) ?? this.agents.find((agent) => agent.key === chat.agentKey);
-    const status = chat.tab?.status ?? (chat.archived ? "archived" : chat.record?.resumeId ? "closed" : "idle");
+    const status = chat.tab?.status ?? (chat.archived ? "archived" : chat.record?.state === "open" ? "starting…" : chat.record?.resumeId ? "closed · ready to resume" : "ready to start");
     const task = chat.record?.task ?? "No task recorded for this chat.";
     return v_flex().gap(10).p(12).rounded(7).border_1().border_color(t.border).bg(t.background)
       .child(h_flex().gap(8).items_center()
@@ -571,7 +594,7 @@ export default class JiraDashboard extends View {
           .child(div().text_size(13).font_semibold().text_color(t.foreground).child(chat.name))
           .child(div().text_size(10.5).text_color(status === "blocked" ? t.blocked : t.dim).child(status)))
         .when(Boolean(chat.tab), (el) => el.child(this.button(t, "boardino-chat-focus", "Focus terminal", () => this.focusChat(chat))))
-        .when(!chat.tab && !chat.archived, (el) => el.child(this.button(t, "boardino-chat-resume", "Resume", (_e, clickCx) => this.reopenChat(chat, clickCx))))
+        .when(!chat.tab && !chat.archived, (el) => el.child(this.button(t, "boardino-chat-resume", chat.record?.resumeId ? "Resume" : "Start terminal", (_e, clickCx) => this.reopenChat(chat, clickCx))))
         .child(this.button(t, chat.archived ? "boardino-chat-restore" : "boardino-chat-archive", chat.archived ? "Restore" : "Archive", (_e, clickCx) => chat.archived ? this.restoreChat(chat, clickCx) : this.archiveChat(chat, clickCx)))
         .child(this.button(t, "boardino-chat-delete-detail", "Delete", (_e, clickCx) => this.deleteChat(chat, clickCx))))
       .child(div().text_size(10.5).font_semibold().text_color(t.muted).child("CHAT CONTEXT"))
@@ -584,14 +607,13 @@ export default class JiraDashboard extends View {
     const tab = chat.tab;
     const program = this.programFor(tab) ?? this.agents.find((agent) => agent.key === chat.agentKey);
     const archived = Boolean(chat.archived);
-    const closed = !tab && !archived;
     const id = this.chatId(chat);
     return h_flex().id(`boardino-chat-${id}`).h(42).px(8).gap(8).rounded(6).bg(this.selectedChatId === id ? t.selected : t.raised)
-      .hover((s) => s.bg(t.hover)).cursor_pointer().on_click((_e, clickCx) => closed ? this.reopenChat(chat, clickCx) : this.selectChat(chat, clickCx))
+      .hover((s) => s.bg(t.hover)).cursor_pointer().on_click((_e, clickCx) => this.selectChat(chat, clickCx))
       .child(this.programIcon(program, 16, t.foreground))
       .child(v_flex().flex_1().min_w(0)
         .child(div().truncate().text_size(12).text_color(t.foreground).child(chat.name))
-        .child(div().text_size(10.5).text_color(tab?.status === "blocked" ? t.blocked : t.dim).child(tab?.status ?? (closed ? (chat.record?.resumeId ? "closed · click to resume" : "closed · click to reopen") : "idle"))))
+        .child(div().text_size(10.5).text_color(tab?.status === "blocked" ? t.blocked : t.dim).child(tab?.status ?? (archived ? "archived" : chat.record?.state === "open" ? "starting…" : chat.record?.resumeId ? "closed · ready to resume" : "ready to start"))))
       .child(this.iconButton(t, `boardino-chat-${archived ? "restore" : "archive"}-${id}`, "mods/workspace-chrome/archive.svg", archived ? "Restore chat" : "Archive chat", (_e, clickCx) => archived ? this.restoreChat(chat, clickCx) : this.archiveChat(chat, clickCx)))
       .child(this.iconButton(t, `boardino-chat-delete-${id}`, "mods/board-strip/icons/trash-2.svg", "Delete chat", (_e, clickCx) => this.deleteChat(chat, clickCx)));
   }
