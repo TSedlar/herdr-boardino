@@ -190,7 +190,7 @@ export default class JiraDashboard extends View {
   }
 
   workspaceTabBar(t, chats, cx) {
-    const tabs = [this.workspaceTab(t, "overview", `${this.key} Dashboard`, this.sectionId === "overview", svg("mods/strip-tabs/square-kanban.svg").size(13).flex_none().text_color(t.accent), () => this.showSection("overview", cx)))];
+    const tabs = [this.workspaceTab(t, "overview", `${this.key} Dashboard`, this.sectionId === "overview", svg("mods/strip-tabs/square-kanban.svg").size(13).flex_none().text_color(t.accent), () => this.showSection("overview", cx))];
     tabs.push(...chats.map((chat) => {
       const id = this.chatId(chat);
       const program = this.programFor(chat.tab) ?? this.agents.find((agent) => agent.key === chat.agentKey);
