@@ -314,7 +314,7 @@ export default class JiraDashboard extends View {
     const machine = String(space?.machine ?? "").toLowerCase();
     const commandParts = chat.record?.resumeId ? base : [...base, chat.record?.task ?? `Work on Jira ${this.key}.`];
     const shellQuote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
-    const shellCommand = `exec ${commandParts.map(shellQuote).join(" ")}`;
+    const shellCommand = `export PATH="$HOME/.config/.nvm/versions/node/v24.13.0/bin:$HOME/.local/bin":"$PATH"; exec ${commandParts.map(shellQuote).join(" ")}`;
     const argv = machine.includes("wsl") || machine.includes("ubuntu") || machine.includes("linux")
       ? ["bash", "-lc", shellCommand]
       : ["wsl.exe", "-d", "Ubuntu", "-e", "bash", "-lc", shellCommand];
