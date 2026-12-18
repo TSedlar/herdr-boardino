@@ -2,7 +2,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, home, knownAgents, panes, props, run, spaces, terminalRows, theme } from "herdr";
+import { exec, home, knownAgents, panes, props, run, spaces, theme } from "herdr";
 
 const BIN = () => `${home()}/.claude/herdr/bin/boardino`;
 const REFRESH_MS = 5000;
@@ -40,6 +40,11 @@ export default class JiraDashboard extends View {
     this.key = this.p.key;
     this.dashboardSpaceId = spaces().find((item) => item.active)?.id ?? null;
     this.sessionSpaceName = "Boardino Sessions";
+    const dashboardPane = panes().find((pane) => pane.pane === this.p.pane);
+    this.dashboardPaneId = dashboardPane?.pane ?? this.p.pane ?? null;
+    this.dashboardTabId = dashboardPane?.tab ?? null;
+    this.terminalPaneId = null;
+    this.terminalPaneLoading = false;
     this.dashboardCache = readDashboardCache();
     const cached = this.dashboardCache.get(this.key) ?? {};
     this.data = cached.data ?? null;
@@ -310,6 +315,7 @@ export default class JiraDashboard extends View {
     if (!chat) return;
     this.selectedChatId = this.chatId(chat);
     this.sectionId = "chats";
+    if (cx) this.showChatTerminal(chat, cx);
     cx?.stop_propagation();
     cx?.notify();
   }
@@ -318,6 +324,71 @@ export default class JiraDashboard extends View {
     if (!chat?.space || !chat?.tab) return;
     run("space.select", { id: chat.space.id });
     run("tab.select", { id: chat.tab.id });
+  }
+
+  terminalForChat(chat) {
+    if (!chat?.tab) return null;
+    return panes().find((pane) => pane.tab === chat.tab.id && pane.terminal)?.terminal ?? null;
+  }
+
+  dashboardTerminalPane() {
+    if (!this.dashboardTabId) return null;
+    const pane = panes().find((item) => item.tab === this.dashboardTabId && item.terminal);
+    if (pane) this.terminalPaneId = pane.pane;
+    return pane;
+  }
+
+  showChatTerminal(chat, cx, attempt = 0) {
+    const fresh = [...this.chats().activeChats, ...this.chats().archivedChats]
+      .find((item) => this.chatId(item) === this.chatId(chat)) ?? chat;
+    const terminal = this.terminalForChat(fresh);
+    if (!terminal) {
+      if (attempt < 10) return cx.timer.after(300, () => this.showChatTerminal(chat, cx, attempt + 1));
+      this.notice = "The agent terminal is still starting. Use Start terminal to retry.";
+      cx.notify();
+      return;
+    }
+    const show = (pane) => {
+      if (!pane) return;
+      run("terminal.show", { terminal, pane: pane.pane });
+      this.terminalPaneId = pane.pane;
+      cx.notify();
+    };
+    const existing = this.dashboardTerminalPane();
+    if (existing) return show(existing);
+    if (this.terminalPaneLoading || !this.dashboardPaneId) return;
+    this.terminalPaneLoading = true;
+    run("pane.split", { direction: "right", pane: this.dashboardPaneId });
+    const waitForPane = (splitAttempt = 0) => {
+      const pane = this.dashboardTerminalPane();
+      if (pane) {
+        this.terminalPaneLoading = false;
+        return show(pane);
+      }
+      if (splitAttempt >= 10) {
+        this.terminalPaneLoading = false;
+        this.notice = "Could not open the agent terminal pane.";
+        cx.notify();
+        return;
+      }
+      cx.timer.after(100, () => waitForPane(splitAttempt + 1));
+    };
+    waitForPane();
+  }
+
+  hideChatTerminal() {
+    const pane = this.dashboardTerminalPane();
+    if (pane) run("pane.close", { pane: pane.pane });
+    this.terminalPaneId = null;
+  }
+
+  chatWorkspace(t, chat, cx) {
+    if (!chat) return div().text_size(11).text_color(t.dim).child("Select a chat tab.");
+    const terminal = this.terminalForChat(chat);
+    return v_flex().gap(8).items_center().justify_center().flex_1().min_h(0).text_size(11).text_color(t.dim)
+      .child(this.programIcon(this.programFor(chat.tab) ?? this.agents.find((agent) => agent.key === chat.agentKey), 18, t.foreground))
+      .child(div().text_color(t.foreground).child(`${chat.name} terminal`))
+      .child(terminal ? div().child("Opening in the adjacent pane…") : this.button(t, "boardino-chat-start", chat.record?.resumeId ? "Resume terminal" : "Start terminal", (_e, clickCx) => this.reopenChat(chat, clickCx)));
   }
 
   newChat(agent, cx) {
@@ -410,6 +481,7 @@ export default class JiraDashboard extends View {
   showSection(sectionId, cx) {
     this.sectionId = sectionId;
     if (sectionId !== "chats") this.selectedChatId = null;
+    if (sectionId !== "chats") this.hideChatTerminal();
     cx?.notify();
   }
 
@@ -553,56 +625,6 @@ export default class JiraDashboard extends View {
       .child(this.artifactPreview(t, artifact));
   }
 
-  terminalFor(tab) {
-    if (!tab) return null;
-    return panes().find((pane) => pane.tab === tab.id && pane.terminal)?.terminal ?? null;
-  }
-
-  terminalPreview(t, chat) {
-    const terminal = this.terminalFor(chat?.tab);
-    if (!terminal || typeof terminalRows !== "function") {
-      return div().text_size(11).text_color(t.dim).child("The live agent terminal is running in the background.");
-    }
-    try {
-      const snapshot = terminalRows(terminal, 0, 128);
-      if (!snapshot?.rows?.length) return div().text_size(11).text_color(t.dim).child("The live agent terminal has no output yet.");
-      const rows = snapshot.rows.slice(-28).map((row, index) => {
-        const text = row.cells.map((cell) => cell.text).join("").replace(/\s+$/, "");
-        return div().id(`boardino-chat-output-${this.chatId(chat)}-${index}`).font_family("JetBrains Mono").text_size(10.5).line_height("15px").text_color(t.muted).whitespace_normal().child(text || " ");
-      });
-      return v_flex().max_h(330).overflow_y_scrollbar().mode("always").p(10).rounded(7).border_1().border_color(t.border).bg(t.background)
-        .children(rows);
-    } catch {
-      return div().text_size(11).text_color(t.dim).child("The live agent terminal is running in the background.");
-    }
-  }
-
-  chatDetail(t, chat, cx) {
-    if (!chat) {
-      return v_flex().gap(7).p(12).rounded(7).border_1().border_color(t.border).bg(t.background)
-        .child(div().text_size(12).font_semibold().text_color(t.foreground).child("Select a chat"))
-        .when(Boolean(this.notice), (el) => el.child(div().text_size(11).text_color(t.accent).child(this.notice)))
-        .child(div().text_size(11).text_color(t.dim).child("Chat entries open inside this dashboard. The Herdr terminal stays in the background until you explicitly focus it."));
-    }
-    const program = this.programFor(chat.tab) ?? this.agents.find((agent) => agent.key === chat.agentKey);
-    const status = chat.tab?.status ?? (chat.archived ? "archived" : chat.record?.state === "open" ? "starting…" : chat.record?.resumeId ? "closed · ready to resume" : "ready to start");
-    const task = chat.record?.task ?? "No task recorded for this chat.";
-    return v_flex().gap(10).p(12).rounded(7).border_1().border_color(t.border).bg(t.background)
-      .child(h_flex().gap(8).items_center()
-        .child(this.programIcon(program, 16, t.foreground))
-        .child(v_flex().flex_1().min_w(0)
-          .child(div().text_size(13).font_semibold().text_color(t.foreground).child(chat.name))
-          .child(div().text_size(10.5).text_color(status === "blocked" ? t.blocked : t.dim).child(status)))
-        .when(Boolean(chat.tab), (el) => el.child(this.button(t, "boardino-chat-focus", "Focus terminal", () => this.focusChat(chat))))
-        .when(!chat.tab && !chat.archived, (el) => el.child(this.button(t, "boardino-chat-resume", chat.record?.resumeId ? "Resume" : "Start terminal", (_e, clickCx) => this.reopenChat(chat, clickCx))))
-        .child(this.button(t, chat.archived ? "boardino-chat-restore" : "boardino-chat-archive", chat.archived ? "Restore" : "Archive", (_e, clickCx) => chat.archived ? this.restoreChat(chat, clickCx) : this.archiveChat(chat, clickCx)))
-        .child(this.button(t, "boardino-chat-delete-detail", "Delete", (_e, clickCx) => this.deleteChat(chat, clickCx))))
-      .child(div().text_size(10.5).font_semibold().text_color(t.muted).child("CHAT CONTEXT"))
-      .child(div().text_size(11.5).line_height("17px").text_color(t.dim).whitespace_normal().child(task))
-      .when(Boolean(this.notice), (el) => el.child(div().text_size(11).text_color(t.accent).child(this.notice)))
-      .child(this.terminalPreview(t, chat));
-  }
-
   chatRow(t, chat, cx) {
     const tab = chat.tab;
     const program = this.programFor(tab) ?? this.agents.find((agent) => agent.key === chat.agentKey);
@@ -720,9 +742,7 @@ export default class JiraDashboard extends View {
       .child(newChatButtons);
     const allChats = [...activeChats, ...archivedChats];
     const selectedChat = allChats.find((chat) => this.chatId(chat) === this.selectedChatId) ?? null;
-    const chatSection = this.section(t, "AGENT CHATS", v_flex().gap(10)
-      .child(chatList)
-      .child(this.chatDetail(t, selectedChat, cx)));
+    const chatSection = this.section(t, "AGENT CHATS", chatList);
     const artifactList = this.artifacts.length
       ? v_flex().gap(6).children(this.artifacts.map((artifact, i) => this.artifactRow(t, artifact, i, cx)))
       : div().text_size(12).text_color(this.artifactError ? t.blocked : t.dim).child(this.artifactError ?? "No Boardino artifacts linked to this item yet.");
@@ -733,7 +753,7 @@ export default class JiraDashboard extends View {
       .child(div().text_size(12.5).text_color(t.foreground).child(title))
       .child(div().text_size(11.5).text_color(t.dim).child(d ? `${statusName} · ${assigneeName}` : (this.error ?? (this.loading ? "Loading Jira details…" : "Jira details unavailable"))));
     const sectionBody = this.sectionId === "chats"
-      ? v_flex().gap(18).child(chatSection).child(context)
+      ? v_flex().flex_1().min_h(0).child(this.chatWorkspace(t, selectedChat, cx))
       : this.sectionId === "artifacts"
         ? v_flex().gap(18).child(artifactSection).child(this.artifactDetail(t, selectedArtifact, cx)).child(context)
         : v_flex().gap(18).child(chatSection).child(artifactSection).child(context);
