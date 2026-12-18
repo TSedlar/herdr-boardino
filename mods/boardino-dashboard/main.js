@@ -213,6 +213,36 @@ export default class JiraDashboard extends View {
     });
   }
 
+  addWhiteboardNode(artifact, type, cx) {
+    if (!artifact) return;
+    const content = artifact.content && typeof artifact.content === "object" ? artifact.content : { version: 1, nodes: [] };
+    const nodes = [...(content.nodes ?? [])];
+    const offset = nodes.length * 24;
+    nodes.push({
+      id: `node-${Date.now()}`,
+      type,
+      x: 80 + (offset % 520),
+      y: 70 + (offset % 300),
+      w: type === "frame" ? 360 : 260,
+      h: type === "frame" ? 220 : 132,
+      title: type === "text" ? "New text" : type === "frame" ? "New play" : "New mockup",
+      body: type === "text" ? "Add context here" : type === "frame" ? "A space for a flow, UI kit, or play" : "UI mockup",
+    });
+    const next = { ...artifact, content: { ...content, nodes } };
+    cx.spawn(async (cx) => {
+      try {
+        const result = await exec(BIN(), ["artifact", "update", "--id", artifact.id, "--content", JSON.stringify(next.content), "--json"], { timeout: 30000 });
+        if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
+        const saved = JSON.parse(result.stdout);
+        this.artifacts = this.artifacts.map((item) => item.id === saved.id ? saved : item);
+        this.notice = `Added ${type === "frame" ? "play" : type}`;
+      } catch (e) {
+        this.notice = String(e?.message ?? e) || "Whiteboard update failed";
+      }
+      cx.notify();
+    });
+  }
+
   runLocalAction(action, artifact, cx) {
     if (!action?.command || !artifact) return;
     cx.spawn(async (cx) => {
@@ -285,12 +315,19 @@ export default class JiraDashboard extends View {
   artifactDetail(t, artifact, cx) {
     if (!artifact) return div().text_size(12).text_color(t.dim).child("Select an artifact to preview it here.");
     const href = artifact.url ?? artifact.path;
+    const whiteboardTools = artifact.kind === "whiteboard"
+      ? h_flex().gap(6)
+        .child(this.button(t, "boardino-whiteboard-text", "Add text", (_e, clickCx) => this.addWhiteboardNode(artifact, "text", clickCx)))
+        .child(this.button(t, "boardino-whiteboard-mockup", "Add mockup", (_e, clickCx) => this.addWhiteboardNode(artifact, "mockup", clickCx)))
+        .child(this.button(t, "boardino-whiteboard-play", "Add play", (_e, clickCx) => this.addWhiteboardNode(artifact, "frame", clickCx)))
+      : null;
     return v_flex().gap(8).pt(8)
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().text_size(12).font_semibold().text_color(t.foreground).child(artifact.title))
         .child(this.button(t, "boardino-artifact-export", "Export .zip", () => this.exportArtifact(artifact, cx)))
         .children(this.localActions.map((action) => this.button(t, `boardino-artifact-action-${action.id}`, action.label, (_e, clickCx) => this.runLocalAction(action, artifact, clickCx))))
         .when(Boolean(href), (el) => el.child(this.button(t, "boardino-artifact-source", "Open source", () => exec("open", [href])))))
+      .when(Boolean(whiteboardTools), (el) => el.child(whiteboardTools))
       .when(Boolean(this.notice), (el) => el.child(div().text_size(11).text_color(t.accent).child(this.notice)))
       .child(this.artifactPreview(t, artifact));
   }
