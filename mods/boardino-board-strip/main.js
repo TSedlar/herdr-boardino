@@ -11,6 +11,7 @@ const CACHE_VERSION = 2;
 const LEFT_W = 190;
 const CARD_H = 66;
 const LANE_W = 320;
+const LANE_GAP = 8;
 
 function ago(iso) {
   const at = Date.parse(iso ?? "");
@@ -36,6 +37,7 @@ export default class JiraBoardStrip extends View {
     this.hydrating = new Set();
     this.refreshingBoards = new Set();
     this.loading = false;
+    this.lanesWidth = 0;
     this.error = null;
     this.drag = null;
     this.dragOver = null;
@@ -379,7 +381,7 @@ export default class JiraBoardStrip extends View {
       .children(group.children.map((issue) => this.issueCard(t, issue, columnId, true)));
   }
 
-  columnView(t, column, cx) {
+  columnView(t, column, cx, laneWidth) {
     const issues = column.issues ?? [];
     const groups = this.groupedIssues(column);
     if (this.collapsed[column.id]) {
@@ -396,7 +398,7 @@ export default class JiraBoardStrip extends View {
         .child(h_flex().w_full().h(20).items_center().justify_center()
           .child(div().text_size(10).text_color(t.dim).child(String(issues.length))));
     }
-    return v_flex().id(`jira-column-${column.id}`).h_full().flex_basis(0).flex_grow(1).flex_shrink(1).min_w(LANE_W).min_h(0).gap(5)
+    return v_flex().id(`jira-column-${column.id}`).w(laneWidth).flex_none().h_full().min_w(0).min_h(0).gap(5)
       .on_mouse_move((event, moveCx) => this.updateDrag(column.id, event, moveCx))
       .when(this.drag?.moved && this.dragOver === column.id, (el) => el.border_1().border_color(t.accent))
       .child(h_flex().id(`jira-column-header-${column.id}`).w_full().h(20).px(3).items_center().gap(5).cursor_pointer()
@@ -414,6 +416,12 @@ export default class JiraBoardStrip extends View {
     const t = theme();
     const boardName = this.data?.board?.name ?? shared("jira.board.name") ?? "Standup";
     const columns = this.data?.columns ?? [];
+    const collapsedCount = columns.filter((column) => this.collapsed[column.id]).length;
+    const expandedCount = columns.length - collapsedCount;
+    const availableLaneWidth = this.lanesWidth - Math.max(0, columns.length - 1) * LANE_GAP - collapsedCount * 30;
+    const laneWidth = expandedCount && this.lanesWidth > 0
+      ? Math.max(LANE_W, Math.floor(availableLaneWidth / expandedCount))
+      : LANE_W;
     const status = this.transitioning ? `Moving ${this.transitioning}…` : this.loading ? (this.data ? "Refreshing Jira…" : "Checking Jira…") : this.refreshingBoards.has(this.selectedId) ? "Syncing Jira…" : this.hydrating.has(this.selectedId) ? "Linking subtasks…" : this.error ? "Jira check failed" : `Jira checked ${ago(this.data?.checked)}`;
     return h_flex().id("boardino-board-strip").size_full().h_full().min_w(0).min_h(0).gap(8).px(8).py(6)
       .bg(t.canvas).text_color(t.foreground)
@@ -432,8 +440,14 @@ export default class JiraBoardStrip extends View {
       })
       .on_window_mouse_up("left", (_event, upCx) => this.finishDrag(upCx))
       .child(this.boardsView(t, status, cx))
-      .child(h_flex().id("jira-lanes").h_full().flex_1().min_w(0).min_h(0).gap(8).overflow_x_scrollbar()
+      .child(h_flex().id("jira-lanes").h_full().flex_1().min_w(0).min_h(0).gap(LANE_GAP).overflow_x_scrollbar()
+        .on_size_change((size, sizeCx) => {
+          if (this.lanesWidth !== size.width) {
+            this.lanesWidth = size.width;
+            sizeCx.notify();
+          }
+        })
         .when(!columns.length, (el) => el.child(v_flex().flex_1().items_center().justify_center().text_size(11).text_color(t.dim).child(this.loading ? "Loading Jira…" : this.error ?? "No issues")))
-        .children(columns.map((column) => this.columnView(t, column, cx))));
+        .children(columns.map((column) => this.columnView(t, column, cx, laneWidth))));
   }
 }
