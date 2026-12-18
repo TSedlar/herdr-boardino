@@ -396,7 +396,7 @@ export default class JiraBoardStrip extends View {
         .child(h_flex().w_full().h(20).items_center().justify_center()
           .child(div().text_size(10).text_color(t.dim).child(String(issues.length))));
     }
-    return v_flex().id(`jira-column-${column.id}`).h_full().flex_1().min_w(LANE_W).min_h(0).gap(5)
+    return v_flex().id(`jira-column-${column.id}`).h_full().flex_basis(0).flex_grow(1).flex_shrink(1).min_w(LANE_W).min_h(0).gap(5)
       .on_mouse_move((event, moveCx) => this.updateDrag(column.id, event, moveCx))
       .when(this.drag?.moved && this.dragOver === column.id, (el) => el.border_1().border_color(t.accent))
       .child(h_flex().id(`jira-column-header-${column.id}`).w_full().h(20).px(3).items_center().gap(5).cursor_pointer()
