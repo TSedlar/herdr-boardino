@@ -312,10 +312,12 @@ export default class JiraDashboard extends View {
     const base = this.resumeArgv(agent, chat.record?.resumeId) ?? (Array.isArray(agent.run) ? agent.run : [agent.run]);
     const space = spaces().find((item) => item.id === this.dashboardSpaceId);
     const machine = String(space?.machine ?? "").toLowerCase();
-    const command = machine.includes("wsl") || machine.includes("ubuntu") || machine.includes("linux") || /^wsl(?:\.exe)?$/i.test(base[0])
-      ? base
-      : ["wsl.exe", "-e", ...base];
-    const argv = chat.record?.resumeId ? command : [...command, chat.record?.task ?? `Work on Jira ${this.key}.`];
+    const commandParts = chat.record?.resumeId ? base : [...base, chat.record?.task ?? `Work on Jira ${this.key}.`];
+    const shellQuote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
+    const shellCommand = `exec ${commandParts.map(shellQuote).join(" ")}`;
+    const argv = machine.includes("wsl") || machine.includes("ubuntu") || machine.includes("linux")
+      ? ["bash", "-lc", shellCommand]
+      : ["wsl.exe", "-e", "bash", "-lc", shellCommand];
     run("pane.split", { direction: "right", pane: dashboardPane.pane, argv });
     this.terminalPaneLoading = true;
     const waitForPane = (attempt = 0) => {
