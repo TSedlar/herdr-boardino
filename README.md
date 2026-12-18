@@ -1,0 +1,29 @@
+# boardino
+
+The local Herdr Jira board package.
+
+It contains the `boardino` layout, the Jira board strip, the native Jira issue
+details pane, the rich item dashboard tab, the authenticated Jira helper, and
+the board configuration. The Windows Herdr app still loads the three mods as
+separate runtime modules because that is how Herdr layouts compose panels; this
+directory is the single release bundle for them.
+
+Configure boards in the host-local Jira settings.
+
+The dashboard tab is opened from an item’s details pane. It is designed to grow
+with linked Herdr agent chats and Boardino artifacts. The dashboard owns an
+internal Overview / Chats / Artifacts tab row; artifact previews stay inside
+that dashboard pane. Artifacts are intentionally stored locally by Boardino
+rather than as Jira attachments:
+
+```sh
+~/.claude/herdr/bin/boardino artifact create \
+  --key DOC-123 --kind document --title "Design notes" \
+  --url "https://..."
+```
+
+The generic package has no company-specific integrations. A local, unbundled
+`~/.claude/herdr/boardino/local.json` may add `artifactActions` commands. The
+viewer exports a self-contained zip first and substitutes `{artifactId}`,
+`{artifactKey}`, `{artifactTitle}`, and `{artifactZip}` into the configured
+command. `config/local.example.json` shows the shape for an MCP bridge.

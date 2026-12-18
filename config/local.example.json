@@ -1,0 +1,16 @@
+{
+  "artifactActions": [
+    {
+      "id": "company-export",
+      "label": "Export to your artifact service",
+      "command": "your-artifact-mcp-bridge",
+      "args": [
+        "--artifact-id",
+        "{artifactId}",
+        "--zip",
+        "{artifactZip}"
+      ],
+      "success": "Artifact sent to the configured service"
+    }
+  ]
+}

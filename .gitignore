@@ -1,0 +1,6 @@
+artifacts.json
+exports/
+local.json
+__pycache__/
+*.py[cod]
+.DS_Store

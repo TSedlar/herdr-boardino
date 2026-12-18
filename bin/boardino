@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""Read-only Jira board data for the boardino bottom strip."""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import uuid
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+CONFIG = Path(os.environ.get("HERDR_JIRA_BOARDS", Path.home() / ".claude/herdr/jira-boards.json"))
+ARTIFACTS = Path(os.environ.get("BOARDINO_ARTIFACTS", Path.home() / ".claude/herdr/boardino/artifacts.json"))
+LOCAL_CONFIG = Path(os.environ.get("BOARDINO_LOCAL_CONFIG", Path.home() / ".claude/herdr/boardino/local.json"))
+
+
+def fail(message):
+    print(f"boardino: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def read_config():
+    try:
+        data = json.loads(CONFIG.read_text())
+    except FileNotFoundError:
+        fail(f"missing {CONFIG}")
+    except json.JSONDecodeError as exc:
+        fail(f"invalid {CONFIG}: {exc}")
+    boards = [b for b in data.get("boards", []) if b.get("id") and b.get("name") and b.get("boardId")]
+    if not boards:
+        fail(f"no boards configured in {CONFIG}")
+    return data, boards
+
+
+def acli(*args):
+    command = os.environ.get("ACLI") or shutil.which("acli") or str(Path.home() / "bin/acli")
+    result = subprocess.run([command, *args], capture_output=True, text=True, timeout=90)
+    if result.returncode:
+        raise RuntimeError((result.stderr or result.stdout).strip() or f"acli exited {result.returncode}")
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"invalid acli JSON: {exc}") from exc
+
+
+def get_board(boards, board_id):
+    board = next((b for b in boards if str(b["id"]) == str(board_id) or str(b["boardId"]) == str(board_id)), None)
+    if not board:
+        raise RuntimeError(f"board {board_id!r} is not configured")
+    return board
+
+
+def category(issue):
+    status = (issue.get("fields") or {}).get("status") or {}
+    return ((status.get("statusCategory") or {}).get("key") or "").lower()
+
+
+def normalize(issue):
+    fields = issue.get("fields") or {}
+    status = fields.get("status") or {}
+    assignee = fields.get("assignee") or {}
+    priority = fields.get("priority") or {}
+    kind = fields.get("issuetype") or {}
+    parent = fields.get("parent") or {}
+    key = issue.get("key", "")
+    return {
+        "key": key,
+        "title": fields.get("summary") or key,
+        "status": status.get("name") or "",
+        "category": category(issue),
+        "assignee": assignee.get("displayName") or "Unassigned",
+        "priority": priority.get("name") or "",
+        "type": kind.get("name") or "",
+        "parent": {
+            "key": parent.get("key") or "",
+            "title": (parent.get("fields") or {}).get("summary") or "",
+        } if parent.get("key") else None,
+        "url": f"https://example.atlassian.net/browse/{key}",
+    }
+
+
+def sync(board):
+    raw = acli(
+        "jira", "workitem", "search",
+        "--jql", board["jql"],
+        "--fields", "key,summary,assignee,priority,status,issuetype",
+        "--paginate", "--json",
+    )
+    issues = raw.get("issues", []) if isinstance(raw, dict) else raw
+    normalized = [normalize(i) for i in issues if i.get("key")]
+    for issue in normalized:
+        if issue["type"].lower() == "sub-task" and not issue.get("parent"):
+            try:
+                issue["parent"] = parent_for(issue["key"])
+            except (RuntimeError, subprocess.SubprocessError):
+                issue["parent"] = None
+    columns = []
+    exact = {}
+    for column in board.get("columns", []):
+        for status in column.get("statuses", []):
+            exact[str(status).lower()] = column["id"]
+    for column in board.get("columns", []):
+        allowed = {str(x).lower() for x in column.get("categories", [])}
+        excluded = {str(x).lower() for x in column.get("excludeStatuses", [])}
+        columns.append({
+            "id": column["id"],
+            "name": column["name"],
+            "transitionStatus": column.get("transitionStatus"),
+            "issues": [
+                i for i in normalized
+                if (exact.get(i["status"].lower()) == column["id"]
+                    or (i["status"].lower() not in exact
+                        and i["status"].lower() not in excluded
+                        and i["category"] in allowed))
+            ],
+        })
+    return {
+        "board": {"id": board["id"], "boardId": board["boardId"], "name": board["name"], "project": board.get("project", "")},
+        "checked": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "columns": columns,
+        "total": len(normalized),
+    }
+
+
+def view(key):
+    if not key:
+        raise RuntimeError("a Jira issue key is required")
+    return acli(
+        "jira", "workitem", "view", key,
+        "--fields", "summary,description,status,assignee,reporter,priority,issuetype,comment,created,updated,duedate,labels,project,attachment",
+        "--json",
+    )
+
+
+def parent_for(key):
+    raw = acli("jira", "workitem", "view", key, "--fields", "parent", "--json")
+    parent = (raw.get("fields") or {}).get("parent") or {}
+    if not parent.get("key"):
+        return None
+    return {
+        "key": parent.get("key") or "",
+        "title": (parent.get("fields") or {}).get("summary") or "",
+    }
+
+
+def transition(key, status):
+    if not key or not status:
+        raise RuntimeError("a Jira issue key and target status are required")
+    return acli(
+        "jira", "workitem", "transition",
+        "--key", key, "--status", status, "--yes", "--json",
+    )
+
+
+def comment(key, body):
+    if not key or not body:
+        raise RuntimeError("a Jira issue key and comment body are required")
+    return acli(
+        "jira", "workitem", "comment", "create",
+        "--key", key, "--body", body, "--json",
+    )
+
+
+def read_artifacts():
+    if not ARTIFACTS.exists():
+        return []
+    try:
+        data = json.loads(ARTIFACTS.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"invalid {ARTIFACTS}: {exc}") from exc
+    return data.get("artifacts", []) if isinstance(data, dict) else []
+
+
+def write_artifacts(artifacts):
+    try:
+        ARTIFACTS.parent.mkdir(parents=True, exist_ok=True)
+        ARTIFACTS.write_text(json.dumps({"artifacts": artifacts}, indent=2) + "\n")
+    except OSError as exc:
+        raise RuntimeError(f"cannot write {ARTIFACTS}: {exc}") from exc
+
+
+def artifact_list(key):
+    return {"key": key or None, "artifacts": [a for a in read_artifacts() if not key or a.get("key") == key]}
+
+
+def artifact_create(key, kind, title, url=None, path=None, agent=None):
+    if not key or not kind or not title:
+        raise RuntimeError("artifact create requires --key, --kind, and --title")
+    artifacts = read_artifacts()
+    kind = kind.lower()
+    defaults = {
+        "whiteboard": {"version": 1, "nodes": []},
+        "document": {"version": 1, "markdown": ""},
+        "slideshow": {"version": 1, "slides": [{"title": title, "body": ""}]},
+        "spreadsheet": {"version": 1, "columns": ["A", "B", "C"], "rows": [["", "", ""]]},
+        "html": {"version": 1, "html": ""},
+    }
+    artifact = {
+        "id": f"{key}-{uuid.uuid4().hex[:10]}",
+        "key": key,
+        "kind": kind.lower(),
+        "title": title,
+        "createdAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "content": defaults.get(kind, {"version": 1}),
+    }
+    if url:
+        artifact["url"] = url
+    if path:
+        artifact["path"] = path
+    if agent:
+        artifact["agent"] = agent
+    artifacts.append(artifact)
+    write_artifacts(artifacts)
+    return artifact
+
+
+def artifact_get(artifact_id):
+    if not artifact_id:
+        raise RuntimeError("artifact get requires --id")
+    artifact = next((a for a in read_artifacts() if a.get("id") == artifact_id), None)
+    if not artifact:
+        raise RuntimeError(f"artifact {artifact_id!r} was not found")
+    return artifact
+
+
+def artifact_update(artifact_id, content=None, title=None):
+    artifacts = read_artifacts()
+    artifact = next((a for a in artifacts if a.get("id") == artifact_id), None)
+    if not artifact:
+        raise RuntimeError(f"artifact {artifact_id!r} was not found")
+    if content is not None:
+        try:
+            artifact["content"] = json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"artifact content must be valid JSON: {exc}") from exc
+    if title:
+        artifact["title"] = title
+    artifact["updatedAt"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    write_artifacts(artifacts)
+    return artifact
+
+
+def artifact_export(artifact_id, output=None):
+    artifact = artifact_get(artifact_id)
+    if output:
+        destination = Path(output).expanduser()
+    else:
+        downloads = Path.home() / "Downloads"
+        destination = (downloads if downloads.exists() else ARTIFACTS.parent / "exports") / f"{artifact['id']}.zip"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("artifact.json", json.dumps(artifact, indent=2) + "\n")
+        source = artifact.get("path")
+        if source and Path(source).is_file():
+            bundle.write(source, f"assets/{Path(source).name}")
+    return {"id": artifact_id, "path": str(destination)}
+
+
+def local_config():
+    if not LOCAL_CONFIG.exists():
+        return {"artifactActions": []}
+    try:
+        data = json.loads(LOCAL_CONFIG.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"invalid {LOCAL_CONFIG}: {exc}") from exc
+    return data if isinstance(data, dict) else {"artifactActions": []}
+
+
+def artifact_delete(artifact_id):
+    if not artifact_id:
+        raise RuntimeError("artifact delete requires --id")
+    artifacts = read_artifacts()
+    kept = [a for a in artifacts if a.get("id") != artifact_id]
+    if len(kept) == len(artifacts):
+        raise RuntimeError(f"artifact {artifact_id!r} was not found")
+    write_artifacts(kept)
+    return {"deleted": artifact_id}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=("boards", "sync", "view", "transition", "comment", "artifact", "local"))
+    parser.add_argument("artifact_action", nargs="?", choices=("list", "get", "create", "update", "export", "delete"))
+    parser.add_argument("--board")
+    parser.add_argument("--key")
+    parser.add_argument("--status")
+    parser.add_argument("--body")
+    parser.add_argument("--kind")
+    parser.add_argument("--title")
+    parser.add_argument("--url")
+    parser.add_argument("--path")
+    parser.add_argument("--agent")
+    parser.add_argument("--id")
+    parser.add_argument("--content")
+    parser.add_argument("--output")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    config, boards = read_config()
+    if args.command == "boards":
+        print(json.dumps({"default": config.get("default", boards[0]["id"]), "boards": boards}))
+        return
+    if args.command == "view":
+        try:
+            print(json.dumps(view(args.key)))
+        except (RuntimeError, subprocess.SubprocessError) as exc:
+            fail(str(exc))
+        return
+    if args.command == "transition":
+        try:
+            print(json.dumps(transition(args.key, args.status)))
+        except (RuntimeError, subprocess.SubprocessError) as exc:
+            fail(str(exc))
+        return
+    if args.command == "comment":
+        try:
+            print(json.dumps(comment(args.key, args.body)))
+        except (RuntimeError, subprocess.SubprocessError) as exc:
+            fail(str(exc))
+        return
+    if args.command == "artifact":
+        try:
+            if args.artifact_action == "list":
+                result = artifact_list(args.key)
+            elif args.artifact_action == "get":
+                result = artifact_get(args.id)
+            elif args.artifact_action == "create":
+                result = artifact_create(args.key, args.kind, args.title, args.url, args.path, args.agent)
+            elif args.artifact_action == "update":
+                result = artifact_update(args.id, args.content, args.title)
+            elif args.artifact_action == "export":
+                result = artifact_export(args.id, args.output)
+            elif args.artifact_action == "delete":
+                result = artifact_delete(args.id)
+            else:
+                raise RuntimeError("artifact requires list, get, create, update, export, or delete")
+            print(json.dumps(result))
+        except (RuntimeError, OSError) as exc:
+            fail(str(exc))
+        return
+    if args.command == "local":
+        try:
+            print(json.dumps(local_config()))
+        except RuntimeError as exc:
+            fail(str(exc))
+        return
+    board = get_board(boards, args.board or config.get("default", boards[0]["id"]))
+    try:
+        print(json.dumps(sync(board)))
+    except (RuntimeError, subprocess.SubprocessError) as exc:
+        fail(str(exc))
+
+
+if __name__ == "__main__":
+    main()

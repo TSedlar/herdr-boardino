@@ -1,0 +1,13 @@
+{
+  "name": "boardino",
+  "version": "0.1.0",
+  "description": "Boardino: Herdr Jira boards, issue details, agent chats, and local artifacts.",
+  "layout": "layouts/boardino.json",
+  "mods": [
+    "mods/boardino-board-strip",
+    "mods/boardino-issue-pane",
+    "mods/boardino-dashboard"
+  ],
+  "helper": "bin/boardino",
+  "config": "config/jira-boards.json"
+}
