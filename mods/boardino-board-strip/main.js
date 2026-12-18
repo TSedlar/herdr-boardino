@@ -394,7 +394,7 @@ export default class JiraBoardStrip extends View {
         .child(h_flex().w_full().h(20).items_center().justify_center()
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none()))
         .child(v_flex().flex_1().items_center().justify_center()
-          .child(div().font_family("JetBrains Mono").text_size(11.5).text_color(t.muted).child(label)))
+          .child(div().font_family("JetBrains Mono").text_size(11.5).line_height("11px").text_color(t.muted).child(label)))
         .child(h_flex().w_full().h(20).items_center().justify_center()
           .child(div().text_size(10).text_color(t.dim).child(String(issues.length))));
     }

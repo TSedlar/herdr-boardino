@@ -39,7 +39,6 @@ export default class JiraDashboard extends View {
     this.p = props() ?? {};
     this.key = this.p.key;
     this.dashboardSpaceId = spaces().find((item) => item.active)?.id ?? null;
-    this.sessionSpaceName = "Boardino Sessions";
     const dashboardPane = this.findDashboardPane();
     this.dashboardPaneId = dashboardPane?.pane ?? this.p.pane ?? null;
     this.dashboardTabId = dashboardPane?.tab ?? null;
@@ -275,40 +274,6 @@ export default class JiraDashboard extends View {
     };
   }
 
-  sessionSpace() {
-    return spaces().find((item) => item.name === this.sessionSpaceName) ?? null;
-  }
-
-  launchAgentInBackground(chat, agent, task, cx) {
-    if (!chat || !agent) return;
-    const start = (space) => {
-      if (!space) {
-        this.notice = "Could not create the Boardino session space.";
-        cx.notify();
-        return;
-      }
-      run("tab.new", {
-        space: space.id,
-        name: chat.name,
-        argv: this.resumeArgv(agent, chat.record?.resumeId) ?? agent.run,
-        ...(chat.record?.resumeId ? {} : { task }),
-        focus: false,
-      });
-      this.notice = `Started ${chat.name} in Boardino.`;
-      cx.notify();
-    };
-    const existing = this.sessionSpace();
-    if (existing) return start(existing);
-    run("space.new", { name: this.sessionSpaceName, focus: false });
-    const waitForSpace = (attempt = 0) => {
-      const space = this.sessionSpace();
-      if (space) return start(space);
-      if (attempt >= 8) return start(null);
-      cx.timer.after(250, () => waitForSpace(attempt + 1));
-    };
-    waitForSpace();
-  }
-
   programFor(tab) {
     if (!tab) return null;
     const tabPanes = panes().filter((pane) => pane.tab === tab.id && pane.terminal);
@@ -334,9 +299,37 @@ export default class JiraDashboard extends View {
     run("tab.select", { id: chat.tab.id });
   }
 
-  terminalForChat(chat) {
-    if (!chat?.tab) return null;
-    return panes().find((pane) => pane.tab === chat.tab.id && pane.terminal)?.terminal ?? null;
+  startAgentInPane(chat, cx) {
+    const agent = this.agents.find((entry) => entry.key === chat?.agentKey);
+    const dashboardPane = this.findDashboardPane();
+    if (!agent || !dashboardPane) {
+      this.notice = `Agent ${chat?.agentKey ?? "unknown"} is not available in this dashboard.`;
+      cx.notify();
+      return;
+    }
+    this.dashboardPaneId = dashboardPane.pane;
+    this.dashboardTabId = dashboardPane.tab;
+    const base = this.resumeArgv(agent, chat.record?.resumeId) ?? (Array.isArray(agent.run) ? agent.run : [agent.run]);
+    const argv = chat.record?.resumeId ? base : [...base, chat.record?.task ?? `Work on Jira ${this.key}.`];
+    run("pane.split", { direction: "right", pane: dashboardPane.pane, argv });
+    this.terminalPaneLoading = true;
+    const waitForPane = (attempt = 0) => {
+      const pane = this.dashboardTerminalPane();
+      if (pane) {
+        this.terminalPaneLoading = false;
+        this.terminalPaneId = pane.pane;
+        cx.notify();
+        return;
+      }
+      if (attempt >= 10) {
+        this.terminalPaneLoading = false;
+        this.notice = "Could not open the agent terminal pane.";
+        cx.notify();
+        return;
+      }
+      cx.timer.after(100, () => waitForPane(attempt + 1));
+    };
+    waitForPane();
   }
 
   dashboardTerminalPane() {
@@ -356,50 +349,28 @@ export default class JiraDashboard extends View {
   showChatTerminal(chat, cx, attempt = 0) {
     const fresh = [...this.chats().activeChats, ...this.chats().archivedChats]
       .find((item) => this.chatId(item) === this.chatId(chat)) ?? chat;
-    const terminal = this.terminalForChat(fresh);
-    if (!terminal) {
-      if (attempt < 10) return cx.timer.after(300, () => this.showChatTerminal(chat, cx, attempt + 1));
-      this.notice = "The agent terminal is still starting. Use Start terminal to retry.";
-      cx.notify();
-      return;
-    }
-    const show = (pane) => {
-      if (!pane) return;
-      run("terminal.show", { terminal, pane: pane.pane });
-      this.terminalPaneId = pane.pane;
-      cx.notify();
-    };
+    const id = this.chatId(fresh);
     const existing = this.dashboardTerminalPane();
-    if (existing) return show(existing);
-    if (this.terminalPaneLoading || !this.dashboardPaneId) return;
-    this.terminalPaneLoading = true;
-    run("pane.split", { direction: "right", pane: this.dashboardPaneId });
-    const waitForPane = (splitAttempt = 0) => {
-      const pane = this.dashboardTerminalPane();
-      if (pane) {
-        this.terminalPaneLoading = false;
-        return show(pane);
-      }
-      if (splitAttempt >= 10) {
-        this.terminalPaneLoading = false;
-        this.notice = "Could not open the agent terminal pane.";
-        cx.notify();
-        return;
-      }
-      cx.timer.after(100, () => waitForPane(splitAttempt + 1));
-    };
-    waitForPane();
+    if (existing && this.visibleChatId === id) return run("pane.focus", { pane: existing.pane });
+    if (this.terminalPaneLoading) return;
+    this.visibleChatId = id;
+    const launch = () => this.startAgentInPane(fresh, cx);
+    if (!existing) return launch();
+    run("terminal.park", { terminal: existing.terminal });
+    this.terminalPaneId = null;
+    cx.timer.after(200, launch);
   }
 
   hideChatTerminal() {
     const pane = this.dashboardTerminalPane();
-    if (pane) run("pane.close", { pane: pane.pane });
+    if (pane) run("terminal.park", { terminal: pane.terminal });
     this.terminalPaneId = null;
+    this.visibleChatId = null;
   }
 
   chatWorkspace(t, chat, cx) {
     if (!chat) return div().text_size(11).text_color(t.dim).child("Select a chat tab.");
-    const terminal = this.terminalForChat(chat);
+    const terminal = this.visibleChatId === this.chatId(chat) && (this.terminalPaneLoading || this.dashboardTerminalPane());
     return v_flex().gap(8).items_center().justify_center().flex_1().min_h(0).text_size(11).text_color(t.dim)
       .child(this.programIcon(this.programFor(chat.tab) ?? this.agents.find((agent) => agent.key === chat.agentKey), 18, t.foreground))
       .child(div().text_color(t.foreground).child(`${chat.name} terminal`))
@@ -421,7 +392,7 @@ export default class JiraDashboard extends View {
         this.selectedChatId = this.chatId({ record, name });
         this.sectionId = "chats";
         this.saveCache();
-        this.launchAgentInBackground({ record, name }, agent, task, cx);
+        this.showChatTerminal({ record, name, agentKey: agent.key }, cx);
         this.discoverChatSession(record, Date.now(), cx);
       } catch (e) {
         this.notice = String(e?.message ?? e) || "Could not create chat record";
@@ -459,7 +430,6 @@ export default class JiraDashboard extends View {
       cx.notify();
       return;
     }
-    this.launchAgentInBackground(chat, agent, chat.record?.task ?? `Resume work on Jira ${this.key}.`, cx);
     this.updateChatRecord(chat, "open", cx);
   }
 
