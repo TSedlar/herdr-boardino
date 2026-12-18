@@ -7,6 +7,7 @@ import { exec, home, shared, setShared, run, theme } from "herdr";
 
 const BIN = () => `${home()}/.claude/herdr/bin/boardino`;
 const POLL_MS = 5 * 60 * 1000;
+const CACHE_VERSION = 2;
 const LEFT_W = 190;
 const CARD_H = 66;
 
@@ -29,7 +30,7 @@ export default class JiraBoardStrip extends View {
     this.data = null;
     try {
       const saved = JSON.parse(localStorage.getItem("jira.boardCache") ?? "{}");
-      this.boardCache = new Map(Object.entries(saved).filter(([, entry]) => entry?.data));
+      this.boardCache = new Map(Object.entries(saved).filter(([, entry]) => entry?.version === CACHE_VERSION && entry?.data));
     } catch { this.boardCache = new Map(); }
     this.hydrating = new Set();
     this.loading = false;
@@ -79,7 +80,7 @@ export default class JiraBoardStrip extends View {
         const result = await exec(BIN(), ["sync", "--board", boardId, "--json"], { timeout: 120000 });
         if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
         const data = JSON.parse(result.stdout);
-        this.boardCache.set(boardId, { data, fetchedAt: Date.now() });
+        this.boardCache.set(boardId, { version: CACHE_VERSION, data, fetchedAt: Date.now() });
         this.saveBoardCache();
         if (this.selectedId === boardId) {
           this.applyData(data, boardId);
@@ -102,14 +103,24 @@ export default class JiraBoardStrip extends View {
 
   applyData(data, boardId) {
     if (this.selectedId !== boardId) return;
-    this.data = data;
+    const selected = this.boards.find((b) => b.id === boardId);
+    // Cached payloads can outlive a local board rename. Keep the visible label
+    // authoritative from the current config while Jira data is revalidated.
+    const viewData = selected && data?.board?.name !== selected.name
+      ? { ...data, board: { ...data.board, name: selected.name } }
+      : data;
+    this.data = viewData;
+    if (viewData !== data) {
+      const entry = this.boardCache.get(boardId);
+      this.boardCache.set(boardId, { version: CACHE_VERSION, data: viewData, fetchedAt: entry?.fetchedAt ?? Date.now() });
+      this.saveBoardCache();
+    }
     const collapsed = { ...this.collapsed };
-    for (const column of data.columns ?? []) {
+    for (const column of viewData.columns ?? []) {
       if (!(column.id in collapsed)) collapsed[column.id] = !(column.issues ?? []).length;
     }
     this.collapsed = collapsed;
     localStorage.setItem("jira.collapsed", JSON.stringify(collapsed));
-    const selected = this.boards.find((b) => b.id === boardId);
     if (selected) setShared("jira.board.name", selected.name);
   }
 
@@ -142,7 +153,7 @@ export default class JiraBoardStrip extends View {
               : issue),
           })),
         };
-        this.boardCache.set(boardId, { data: next, fetchedAt: entry?.fetchedAt ?? Date.now() });
+        this.boardCache.set(boardId, { version: CACHE_VERSION, data: next, fetchedAt: entry?.fetchedAt ?? Date.now() });
         this.saveBoardCache();
         if (this.selectedId === boardId) this.data = next;
       } catch (e) {
