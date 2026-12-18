@@ -1,14 +1,13 @@
 // Rich Herdr tab for the work around one Jira item: agent chats and Jira artifacts.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
-import { exec, hc, home, knownAgents, panes, props, run, spaces, theme } from "herdr";
+import { v_flex, h_flex } from "gpui-base";
+import { exec, hc, home, knownAgents, notify, panes, props, run, setShared, settings, shared, spaces, theme } from "herdr";
 
 const BIN = () => `${home()}/.claude/herdr/bin/boardino`;
 const REFRESH_MS = 5000;
 const DASHBOARD_CACHE_KEY = "boardino.dashboardCache";
 const MAX_DASHBOARD_CACHE = 40;
-const CHAT_READ_MS = 600;
 const FALLBACK_AGENT_RUNS = {
   claude: ["claude"],
   codex: ["codex", "--no-daemon"],
@@ -66,19 +65,6 @@ function terminalList(value) {
   return [];
 }
 
-function terminalText(value, fallback = "") {
-  if (typeof value === "string") return value;
-  if (Array.isArray(value)) return value.map((item) => terminalText(item, String(item ?? ""))).join("\n");
-  if (!value || typeof value !== "object") return fallback;
-  for (const key of ["text", "output", "screen", "content"]) {
-    if (typeof value[key] === "string") return value[key];
-  }
-  if (Array.isArray(value.lines)) return value.lines.join("\n");
-  if (Array.isArray(value.rows)) {
-    return value.rows.map((row) => Array.isArray(row.cells) ? row.cells.map((cell) => cell?.text ?? "").join("") : String(row ?? "")).join("\n");
-  }
-  return fallback;
-}
 
 function readDashboardCache() {
   try {
@@ -111,25 +97,17 @@ export default class JiraDashboard extends View {
     this.key = this.p.key;
     this.dashboardSpaceId = spaces().find((item) => item.active)?.id ?? null;
     const dashboardPane = this.findDashboardPane();
-    this.dashboardPaneId = dashboardPane?.pane ?? this.p.pane ?? null;
-    this.dashboardTabId = dashboardPane?.tab ?? null;
+    this.dashboardTabId = this.p.ownerTab ?? dashboardPane?.tab ?? null;
     this.chatSessions = new Map();
-    this.orphanTerminalAddress = null;
-    this.visibleChatId = null;
-    this.chatTerminalReading = false;
-    this.chatTerminalSending = false;
     this.chatTerminalError = null;
-    this.chatOutput = "";
-    this.chatInput = TextareaState.new({ placeholder: "Send to agent…", rows: 1 });
-    this.chatInput.on("submit", (_event, submitCx) => this.sendChatMessage(submitCx));
     this.dashboardCache = readDashboardCache();
     const cached = this.dashboardCache.get(this.key) ?? {};
     this.data = cached.data ?? null;
     this.artifacts = cached.artifacts ?? [];
     this.error = null;
     this.artifactError = null;
-    this.sectionId = "overview";
-    this.selectedChatId = null;
+    this.sectionId = this.p.nativeRail ? "chats" : "overview";
+    this.selectedChatId = this.p.chatId ?? null;
     this.selectedArtifactId = null;
     this.localActions = cached.localActions ?? [];
     this.notice = null;
@@ -138,8 +116,10 @@ export default class JiraDashboard extends View {
     this.artifactLoading = false;
     this.actionLoading = false;
     this.resumeDiscovering = new Set();
-    this.agents = [];
+    const machine = spaces().find((space) => space.id === this.dashboardSpaceId)?.machine;
+    this.agents = (shared("new-menu.agents")?.[machine ?? ""] ?? []).filter((agent) => agent.installed);
     this.loading = !this.data;
+    if (this.p.nativeRail) return;
     cx.spawn(async (cx) => {
       try {
         const space = spaces().find((item) => item.active);
@@ -149,7 +129,6 @@ export default class JiraDashboard extends View {
       }
       cx.notify();
     });
-    cx.timer.after(0, () => this.parkNativeTerminal());
     this.load(cx);
     this.loadArtifacts(cx);
     this.loadLocalActions(cx);
@@ -159,7 +138,6 @@ export default class JiraDashboard extends View {
       this.loadChats(cx);
       cx.notify();
     });
-    cx.timer.every(CHAT_READ_MS, (cx) => this.refreshChatTerminal(cx));
   }
 
   findDashboardPane() {
@@ -293,13 +271,13 @@ export default class JiraDashboard extends View {
   }
 
   workspaceTabBar(t, chats, cx) {
-    const tabs = [this.workspaceTab(t, "overview", `${this.key} Dashboard`, this.sectionId === "overview", svg("mods/strip-tabs/square-kanban.svg").size(13).flex_none().text_color(t.accent), () => this.showSection("overview", cx))];
+    const tabs = [this.workspaceTab(t, "overview", `${this.key} Dashboard`, this.sectionId === "overview", svg("mods/strip-tabs/square-kanban.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("overview", clickCx))];
     tabs.push(...chats.map((chat) => {
       const id = this.chatId(chat);
       const program = this.programFor(chat.tab) ?? this.agents.find((agent) => agent.key === chat.agentKey);
       return this.workspaceTab(t, `chat-${id}`, chat.name, this.sectionId === "chats" && this.selectedChatId === id, this.programIcon(program, 13, t.foreground), (_e, clickCx) => this.selectChat(chat, clickCx));
     }));
-    tabs.push(this.workspaceTab(t, "artifacts", `${this.key} Artifacts`, this.sectionId === "artifacts", svg("mods/workspace-chrome/file-text.svg").size(13).flex_none().text_color(t.accent), () => this.showSection("artifacts", cx)));
+    tabs.push(this.workspaceTab(t, "artifacts", `${this.key} Artifacts`, this.sectionId === "artifacts", svg("mods/workspace-chrome/file-text.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("artifacts", clickCx)));
     return h_flex().h(42).px(8).gap(4).items_center().flex_none().border_b(1).border_color(t.border)
       .overflow_x_scrollbar().mode("always").children(tabs);
   }
@@ -390,26 +368,6 @@ export default class JiraDashboard extends View {
     run("tab.select", { id: chat.tab.id });
   }
 
-  dashboardTerminalPane() {
-    if (!this.dashboardTabId) {
-      const dashboardPane = this.findDashboardPane();
-      if (dashboardPane) {
-        this.dashboardPaneId = dashboardPane.pane;
-        this.dashboardTabId = dashboardPane.tab;
-      }
-    }
-    if (!this.dashboardTabId) return null;
-    const pane = panes().find((item) => item.tab === this.dashboardTabId && item.terminal);
-    return pane;
-  }
-
-  parkNativeTerminal() {
-    const pane = this.dashboardTerminalPane();
-    if (pane?.terminal) {
-      this.orphanTerminalAddress ??= pane.terminal;
-      run("terminal.park", { terminal: pane.terminal });
-    }
-  }
 
   chatLabel(chat) {
     return this.chatId(chat).replace(/[^a-z0-9._:-]/gi, "-").slice(0, 64);
@@ -417,7 +375,7 @@ export default class JiraDashboard extends View {
 
   chatSession(chat) {
     const id = this.chatId(chat);
-    if (!this.chatSessions.has(id)) this.chatSessions.set(id, { address: null, output: "", starting: false, reading: false, sending: false, error: null });
+    if (!this.chatSessions.has(id)) this.chatSessions.set(id, { pending: null });
     return this.chatSessions.get(id);
   }
 
@@ -425,38 +383,37 @@ export default class JiraDashboard extends View {
     const wanted = normalizedAgentKey(chat?.agentKey ?? chat?.agent);
     const found = this.agents.find((agent) => normalizedAgentKey(agent.key) === wanted || normalizedAgentKey(agent.name) === wanted);
     if (found) return found;
-    const run = FALLBACK_AGENT_RUNS[wanted] ?? (wanted ? [wanted] : null);
+    const run = Object.hasOwn(FALLBACK_AGENT_RUNS, wanted) ? FALLBACK_AGENT_RUNS[wanted] : null;
     return run ? { key: wanted, name: chat?.agent ?? chat?.agentKey ?? wanted, run, installed: true } : null;
   }
 
-  embeddedCommand(chat) {
+  nativeCommand(chat) {
     const agent = this.agentFor(chat);
     if (!agent) return null;
     const base = this.resumeArgv(agent, chat.record?.resumeId) ?? (Array.isArray(agent.run) ? agent.run : [agent.run]);
     const commandParts = chat.record?.resumeId ? base : [...base, chat.record?.task ?? `Work on Jira ${this.key}.`];
     const space = spaces().find((item) => item.id === this.dashboardSpaceId);
     const machineName = String(space?.machine ?? "");
-    if (machineName) return { machine: machineName, argv: commandParts };
-    const shellQuote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
-    const shellCommand = `export NVM_DIR="$HOME/.config/.nvm"; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"; export PATH="$NVM_DIR/versions/node/$(basename "$(ls -td "$NVM_DIR/versions/node"/* 2>/dev/null | head -1)")/bin:$HOME/.local/bin:$PATH"; exec ${commandParts.map(shellQuote).join(" ")}`;
-    return { machine: null, argv: ["wsl.exe", "-d", "Ubuntu", "-e", "bash", "-lc", shellCommand] };
+    const wsl = machineName === "wsl" || (!machineName && settings().wsl);
+    const argv = wsl ? ["bash", "-lic", 'exec "$@"', "boardino", ...commandParts] : commandParts;
+    return { machine: machineName || null, argv };
   }
 
-  async findEmbeddedTerminal(chat) {
+  async findNativeTerminal(chat) {
     const label = this.chatLabel(chat);
     try {
       const result = await hc(["ls", "--json", "--label", `boardino.chat=${label}`]);
       if (result.code !== 0) return null;
       const payload = parseJson(result.stdout);
-      const terminal = terminalList(payload).find((item) => item?.state === "live") ?? terminalList(payload)[0];
+      const terminal = terminalList(payload).find((item) => item?.state === "live");
       return terminalAddress(terminal);
     } catch {
       return null;
     }
   }
 
-  async startEmbeddedTerminal(chat) {
-    const command = this.embeddedCommand(chat);
+  async startNativeTerminal(chat) {
+    const command = this.nativeCommand(chat);
     if (!command) throw new Error(`Agent ${chat?.agentKey ?? "unknown"} is not available`);
     const label = this.chatLabel(chat);
     const args = ["run", "--json", "--bg", "--keep", "--no-parent", "--label", `boardino.key=${this.key}`, "--label", `boardino.chat=${label}`];
@@ -464,127 +421,61 @@ export default class JiraDashboard extends View {
     args.push("--", ...command.argv);
     const result = await hc(args);
     if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim() || "Could not start the agent session");
-    const address = terminalAddress(parseJson(result.stdout)) ?? await this.findEmbeddedTerminal(chat);
+    const address = terminalAddress(parseJson(result.stdout)) ?? await this.findNativeTerminal(chat);
     if (!address) throw new Error("Agent session started without a terminal address");
     return address;
   }
 
-  ensureEmbeddedTerminal(chat, cx) {
-    const fresh = [...this.chats().activeChats, ...this.chats().archivedChats]
-      .find((item) => this.chatId(item) === this.chatId(chat)) ?? chat;
-    const id = this.chatId(fresh);
-    const session = this.chatSession(fresh);
-    if (session.address || session.starting) return;
-    session.starting = true;
-    session.error = null;
-    cx.spawn(async (cx) => {
-      try {
-        session.address = await this.findEmbeddedTerminal(fresh) ?? await this.startEmbeddedTerminal(fresh);
-        session.output = "";
-        this.chatTerminalError = null;
-      } catch (e) {
-        session.error = String(e?.message ?? e) || "Could not start the agent session";
-        this.chatTerminalError = session.error;
-      } finally {
-        session.starting = false;
-        if (this.visibleChatId === id) cx.notify();
-      }
-    });
-  }
-
   showChatTerminal(chat, cx) {
-    const fresh = [...this.chats().activeChats, ...this.chats().archivedChats]
-      .find((item) => this.chatId(item) === this.chatId(chat)) ?? chat;
-    const id = this.chatId(fresh);
-    const session = this.chatSession(fresh);
-    const native = this.dashboardTerminalPane();
-    if (!session.address) session.address = native?.terminal ?? this.orphanTerminalAddress;
-    this.parkNativeTerminal();
-    this.orphanTerminalAddress = null;
-    this.visibleChatId = id;
-    this.sectionId = "chats";
+    if (shared("layout") !== "boardino") {
+      this.chatTerminalError = "Switch to the Boardino layout to open this chat.";
+      return;
+    }
+    const tab = this.dashboardTabId ?? this.findDashboardPane()?.tab;
+    if (!tab) {
+      this.chatTerminalError = "Could not locate the issue dashboard.";
+      return;
+    }
+    const chatId = this.chatId(chat);
+    const token = `${tab}:${chatId}:${Date.now()}`;
+    setShared("boardino.chatRequest", token);
     this.chatTerminalError = null;
-    this.chatOutput = session.output ?? "";
-    this.chatInput.set_value("");
-    this.ensureEmbeddedTerminal(fresh, cx);
-  }
-
-  hideChatTerminal() {
-    this.parkNativeTerminal();
-    this.visibleChatId = null;
-    this.chatTerminalError = null;
-  }
-
-  refreshChatTerminal(cx) {
-    if (!this.visibleChatId || this.chatTerminalReading) return;
-    const chat = [...this.chats().activeChats, ...this.chats().archivedChats]
-      .find((item) => this.chatId(item) === this.visibleChatId);
-    if (!chat) return;
     const session = this.chatSession(chat);
-    if (!session.address || session.reading) return;
-    session.reading = true;
-    const id = this.visibleChatId;
-    this.chatTerminalReading = true;
+    if (!session.pending) {
+      session.pending = (async () => {
+        return await this.findNativeTerminal(chat) ?? await this.startNativeTerminal(chat);
+      })();
+    }
+    const pending = session.pending;
     cx.spawn(async (cx) => {
       try {
-        const result = await hc(["read", "--json", "--lines", "200", session.address]);
-        if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
-        const text = terminalText(parseJson(result.stdout), result.stdout);
-        session.output = text;
-        if (this.visibleChatId === id) {
-          this.chatOutput = text;
-          this.chatTerminalError = null;
+        const address = await pending;
+        if (shared("boardino.chatRequest") !== token) return;
+        setShared("boardino.nativeChat", { tab, key: this.key, title: this.p.title, chatId, address });
+        if (!this.p.nativeRail) {
+          this.selectedChatId = null;
+          this.sectionId = "overview";
         }
-      } catch (e) {
-        if (this.visibleChatId === id) this.chatTerminalError = String(e?.message ?? e) || "Could not read the agent session";
+      } catch (error) {
+        if (shared("boardino.chatRequest") === token) {
+          this.chatTerminalError = String(error?.message ?? error);
+          if (this.p.nativeRail) notify({ title: "Could not open chat", body: this.chatTerminalError, level: "error" });
+        }
       } finally {
-        session.reading = false;
-        this.chatTerminalReading = false;
-        if (this.visibleChatId === id) cx.notify();
-      }
-    });
-  }
-
-  sendChatMessage(cx) {
-    const id = this.visibleChatId;
-    const chat = [...this.chats().activeChats, ...this.chats().archivedChats]
-      .find((item) => this.chatId(item) === id);
-    const session = chat ? this.chatSession(chat) : null;
-    const body = this.chatInput.value().trim();
-    if (!session?.address || !body || this.chatTerminalSending) return;
-    this.chatInput.set_value("");
-    session.sending = true;
-    this.chatTerminalSending = true;
-    cx.spawn(async (cx) => {
-      try {
-        const result = await hc(["send", session.address, body]);
-        if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
-      } catch (e) {
-        this.chatTerminalError = String(e?.message ?? e) || "Could not send to the agent session";
-      } finally {
-        session.sending = false;
-        this.chatTerminalSending = false;
+        if (session.pending === pending) session.pending = null;
         cx.notify();
       }
     });
   }
 
-  chatWorkspace(t, chat, cx) {
-    if (!chat) return div().text_size(11).text_color(t.dim).child("Select a chat tab.");
-    const session = this.chatSession(chat);
-    const output = this.chatOutput || session.output || (session.starting ? "Starting session…" : "");
-    const lines = output ? output.split(/\r?\n/) : [session.error ?? this.chatTerminalError ?? "Waiting for terminal output…"];
-    const terminal = v_flex().id("boardino-embedded-terminal").flex_1().min_h(0).w_full().overflow_y_scrollbar().mode("always")
-      .overflow_x_scrollbar().bg(t.background).border_1().border_color(t.border).rounded(6).p(10)
-      .children(lines.map((line, index) => div().id(`boardino-terminal-line-${index}`).font_family("JetBrains Mono").text_size(11).line_height("14px")
-        .text_color(t.foreground).child(line || " ")));
-    const composer = h_flex().w_full().gap(7).items_center()
-      .child(div().h(32).flex_1().min_w(0).rounded(6).border_1().border_color(t.input).bg(t.background).px(8).py(5)
-        .on_mouse_down("left", (_e, inputCx) => inputCx.stop_propagation()).child(Textarea.new(this.chatInput).size_full()))
-      .child(this.button(t, "boardino-chat-send", this.chatTerminalSending ? "Sending…" : "Send", (_e, sendCx) => this.sendChatMessage(sendCx)));
-    return v_flex().gap(8).flex_1().min_h(0).w_full()
-      .child(terminal)
-      .child(composer);
+  hideChatTerminal() {
+    setShared("boardino.chatRequest", null);
+    setShared("boardino.nativeChat", null);
+  }
+
+  chatWorkspace(t) {
+    return div().text_size(11).text_color(this.chatTerminalError ? t.blocked : t.dim)
+      .child(this.chatTerminalError ?? "Starting terminal…");
   }
 
   newChat(agent, cx) {
@@ -674,6 +565,9 @@ export default class JiraDashboard extends View {
   }
 
   showSection(sectionId, cx) {
+    if (this.p.nativeRail) {
+      setShared("boardino.dashboardReturn", { tab: this.dashboardTabId, sectionId, token: Date.now() });
+    }
     this.sectionId = sectionId;
     if (sectionId !== "chats") this.selectedChatId = null;
     if (sectionId !== "chats") this.hideChatTerminal();
@@ -913,12 +807,22 @@ export default class JiraDashboard extends View {
 
   render(cx) {
     const t = theme();
+    if (this.p.nativeRail) {
+      const { activeChats, archivedChats } = this.chats();
+      return v_flex().size_full().bg(t.background)
+        .child(this.workspaceTabBar(t, [...activeChats, ...archivedChats], cx));
+    }
+    const returning = shared("boardino.dashboardReturn");
+    if (returning?.tab && returning.tab === this.dashboardTabId && returning.token !== this.returnToken) {
+      this.returnToken = returning.token;
+      this.sectionId = returning.sectionId;
+    }
     const d = this.data;
     const fields = d?.fields ?? {};
     const title = fields.summary ?? this.p.title ?? this.key ?? "Jira item";
     const statusName = fields.status?.name ?? "Unknown";
     const assigneeName = fields.assignee?.displayName ?? "Unassigned";
-    const { space, activeChats, archivedChats } = this.chats();
+    const { activeChats, archivedChats } = this.chats();
     const header = h_flex().h(48).px(18).gap(10).items_center().flex_none().border_b(1).border_color(t.border)
       .child(svg("mods/strip-tabs/square-kanban.svg").size(15).text_color(t.accent))
       .child(v_flex().flex_1().min_w(0)
@@ -935,8 +839,6 @@ export default class JiraDashboard extends View {
         .child(div().pt(4).text_size(10.5).font_semibold().text_color(t.muted).child(`ARCHIVED · ${archivedChats.length}`))
         .children(archivedChats.map((chat) => this.chatRow(t, chat, cx))))
       .child(newChatButtons);
-    const allChats = [...activeChats, ...archivedChats];
-    const selectedChat = allChats.find((chat) => this.chatId(chat) === this.selectedChatId) ?? null;
     const chatSection = this.section(t, "AGENT CHATS", chatList);
     const artifactList = this.artifacts.length
       ? v_flex().gap(6).children(this.artifacts.map((artifact, i) => this.artifactRow(t, artifact, i, cx)))
@@ -948,7 +850,7 @@ export default class JiraDashboard extends View {
       .child(div().text_size(12.5).text_color(t.foreground).child(title))
       .child(div().text_size(11.5).text_color(t.dim).child(d ? `${statusName} · ${assigneeName}` : (this.error ?? (this.loading ? "Loading Jira details…" : "Jira details unavailable"))));
     const sectionBody = this.sectionId === "chats"
-      ? v_flex().flex_1().min_h(0).child(this.chatWorkspace(t, selectedChat, cx))
+      ? v_flex().flex_1().min_h(0).child(this.chatWorkspace(t))
       : this.sectionId === "artifacts"
         ? v_flex().gap(18).child(artifactSection).child(this.artifactDetail(t, selectedArtifact, cx)).child(context)
         : v_flex().gap(18).child(chatSection).child(artifactSection).child(context);

@@ -3,7 +3,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, home, shared, setShared, run, theme } from "herdr";
+import { exec, home, layout, shared, setShared, run, spaces, theme } from "herdr";
 
 const BIN = () => `${home()}/.claude/herdr/bin/boardino`;
 const POLL_MS = 5 * 60 * 1000;
@@ -12,6 +12,52 @@ const LEFT_W = 190;
 const CARD_H = 66;
 const LANE_W = 320;
 const LANE_GAP = 8;
+const CHAT_STACK = "boardino-native-chat";
+
+function findNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const match = findNode(child, id);
+    if (match) return match;
+  }
+  return null;
+}
+
+function nativeChatLayout(tree, chat) {
+  const wrapper = findNode(tree, "main-wrap");
+  const index = wrapper?.children?.findIndex((node) => node.id === "main" || node.id === CHAT_STACK);
+  if (index == null || index < 0) return false;
+  const current = wrapper.children[index];
+  const existing = current.id === CHAT_STACK;
+  const original = existing ? current.children.find((node) => node.id === "main") : current;
+  if (!original) return false;
+  if (!chat) {
+    if (!existing) return false;
+    wrapper.children[index] = original;
+    return true;
+  }
+  const rail = findNode(current, "boardino-chat-tabs");
+  const terminal = findNode(current, "boardino-chat-terminal");
+  if (rail?.content.props.ownerTab === chat.tab && rail.content.props.chatId === chat.chatId
+      && terminal?.content.terminal === chat.address) return false;
+  wrapper.children[index] = {
+    id: CHAT_STACK, type: "stack", active: "boardino-chat-view", children: [
+      original,
+      {
+        id: "boardino-chat-view", type: "column", children: [
+          {
+            id: "boardino-chat-tabs", type: "block", size: { px: 42 },
+            content: { mod: "boardino-dashboard", props: {
+              key: chat.key, title: chat.title, nativeRail: true, ownerTab: chat.tab, chatId: chat.chatId,
+            } },
+          },
+          { id: "boardino-chat-terminal", type: "block", content: { terminal: chat.address } },
+        ],
+      },
+    ],
+  };
+  return true;
+}
 
 function ago(iso) {
   const at = Date.parse(iso ?? "");
@@ -413,6 +459,22 @@ export default class JiraBoardStrip extends View {
   }
 
   render(cx) {
+    if (shared("layout") === "boardino") {
+      const activeTab = spaces().find((space) => space.active)?.tabs.find((tab) => tab.active)?.id;
+      const chat = shared("boardino.nativeChat");
+      const tree = layout();
+      if (nativeChatLayout(tree, activeTab && chat?.tab === activeTab ? chat : null)) {
+        cx.timer.after(0, () => {
+          if (shared("layout") !== "boardino") return;
+          const active = spaces().find((space) => space.active)?.tabs.find((tab) => tab.active)?.id;
+          const request = shared("boardino.nativeChat");
+          const next = layout();
+          if (nativeChatLayout(next, active && request?.tab === active ? request : null)) {
+            run("layout.set", { layout: next });
+          }
+        });
+      }
+    }
     const t = theme();
     const boardName = this.data?.board?.name ?? shared("jira.board.name") ?? "Standup";
     const columns = this.data?.columns ?? [];
