@@ -274,7 +274,7 @@ export default class JiraBoardStrip extends View {
   }
 
   boardCode(board) {
-    const value = board.project || board.name || "?";
+    const value = board.code || board.project || board.name || "?";
     return value.replace(/[^a-z0-9]/gi, "").slice(0, 2).toUpperCase() || "?";
   }
 
