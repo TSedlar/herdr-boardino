@@ -317,7 +317,7 @@ export default class JiraDashboard extends View {
     const shellCommand = `exec ${commandParts.map(shellQuote).join(" ")}`;
     const argv = machine.includes("wsl") || machine.includes("ubuntu") || machine.includes("linux")
       ? ["bash", "-lc", shellCommand]
-      : ["wsl.exe", "-e", "bash", "-lc", shellCommand];
+      : ["wsl.exe", "-d", "Ubuntu", "-e", "bash", "-lc", shellCommand];
     run("pane.split", { direction: "right", pane: dashboardPane.pane, argv });
     this.terminalPaneLoading = true;
     const waitForPane = (attempt = 0) => {
