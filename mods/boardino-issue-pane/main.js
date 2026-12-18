@@ -6,6 +6,26 @@ import { exec, home, shared, run, spaces, theme } from "herdr";
 
 const BIN = () => `${home()}/.claude/herdr/bin/boardino`;
 const POLL_MS = 500;
+const ISSUE_CACHE_KEY = "boardino.issueCache";
+const MAX_ISSUE_CACHE = 40;
+
+function readIssueCache() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ISSUE_CACHE_KEY) ?? "{}");
+    return new Map(Object.entries(raw).filter(([, entry]) => entry?.data));
+  } catch {
+    return new Map();
+  }
+}
+
+function writeIssueCache(cache) {
+  try {
+    const entries = [...cache.entries()]
+      .sort(([, a], [, b]) => (b.fetchedAt ?? 0) - (a.fetchedAt ?? 0))
+      .slice(0, MAX_ISSUE_CACHE);
+    localStorage.setItem(ISSUE_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {}
+}
 
 function adfText(node) {
   if (!node) return "";
@@ -43,6 +63,8 @@ export default class JiraIssuePane extends View {
   init(_props, cx) {
     this.key = null;
     this.data = null;
+    this.issueCache = readIssueCache();
+    this.inflight = new Set();
     this.error = null;
     this.loading = false;
     this.commentBox = TextareaState.new({ placeholder: "Write a Jira comment…", rows: 3 });
@@ -57,24 +79,30 @@ export default class JiraIssuePane extends View {
     const key = typeof selected === "string" ? selected : selected?.key ?? null;
     if (key === this.key) return;
     this.key = key;
-    this.data = null;
+    this.data = this.issueCache.get(key)?.data ?? null;
     this.error = null;
+    this.loading = !this.data;
     if (key) this.load(key, cx);
     cx.notify();
   }
 
   load(key, cx) {
-    this.loading = true;
+    if (this.inflight.has(key)) return;
+    this.inflight.add(key);
+    if (this.key === key && !this.data) this.loading = true;
     cx.spawn(async (cx) => {
       try {
         const result = await exec(BIN(), ["view", "--key", key, "--json"], { timeout: 120000 });
         if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
         if (this.key !== key) return;
         this.data = JSON.parse(result.stdout);
+        this.issueCache.set(key, { data: this.data, fetchedAt: Date.now() });
+        writeIssueCache(this.issueCache);
         this.error = null;
       } catch (e) {
         if (this.key === key) this.error = String(e?.message ?? e) || "Jira lookup failed";
       } finally {
+        this.inflight.delete(key);
         if (this.key === key) {
           this.loading = false;
           cx.notify();
