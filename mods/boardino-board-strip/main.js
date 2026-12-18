@@ -2,8 +2,8 @@
 // the remaining lanes are the selected Jira board's configured columns.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { exec, focused, home, layout, shared, setShared, run, theme } from "herdr";
+import { v_flex, h_flex, Input, InputState } from "gpui-base";
+import { closeOverlay, exec, focused, home, layout, openOverlay, props, shared, setShared, run, theme } from "herdr";
 
 const BIN = () => `${home()}/.claude/herdr/bin/boardino`;
 const POLL_MS = 5 * 60 * 1000;
@@ -13,6 +13,37 @@ const CARD_H = 66;
 const LANE_W = 320;
 const LANE_GAP = 8;
 const CHAT_STACK = "boardino-native-chat";
+const LOCAL_BOARDS = "boardino.localBoards";
+const LOCAL_LANES = [
+  { id: "todo", name: "To Do", category: "new" },
+  { id: "doing", name: "In Progress", category: "indeterminate" },
+  { id: "done", name: "Done", category: "done" },
+];
+
+function localState() {
+  return shared(LOCAL_BOARDS) ?? { revision: 0, boards: [], hiddenJira: [] };
+}
+
+function saveLocalState(state) {
+  setShared(LOCAL_BOARDS, { ...state, revision: state.revision + 1 });
+}
+
+function localBoardData(board) {
+  return {
+    board,
+    parentHydrated: true,
+    columns: LOCAL_LANES.map((lane) => ({
+      ...lane,
+      id: `${board.id}:${lane.id}`,
+      issues: board.cards.filter((card) => card.lane === lane.id)
+        .map((card) => ({ ...card, status: lane.name, category: lane.category, localBoardId: board.id })),
+    })),
+  };
+}
+
+function localId() {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 function findNode(node, id) {
   if (node?.id === id) return node;
@@ -79,6 +110,12 @@ function colorFor(t, category) {
 
 export default class JiraBoardStrip extends View {
   init(_props, cx) {
+    this.overlay = props()?.boardinoAction;
+    if (this.overlay) {
+      this.initOverlay(cx);
+      return;
+    }
+    this.jiraBoards = [];
     this.boards = [];
     this.defaultId = null;
     this.selectedId = shared("jira.board") ?? null;
@@ -98,17 +135,123 @@ export default class JiraBoardStrip extends View {
     this.transitioning = null;
     try { this.collapsed = JSON.parse(localStorage.getItem("jira.collapsed") ?? "{}"); } catch { this.collapsed = {}; }
     this.boardsCollapsed = localStorage.getItem("jira.boardsCollapsed") === "true";
+    this.updateBoardPicker(localState());
+    const selectedLocal = this.boards.find((board) => board.id === this.selectedId && board.kind === "local");
+    if (selectedLocal) this.applyData(localBoardData(selectedLocal), selectedLocal.id);
     this.refresh(cx);
     if (shared("boardino.debugMount")) setShared("boardino.debugMount", null);
-    cx.timer.every(250, () => this.syncNativeChat());
+    cx.timer.every(250, (cx) => {
+      this.syncNativeChat();
+      const state = localState();
+      if (state.revision !== this.localRevision) this.updateLocalBoards(state, cx);
+    });
     cx.timer.every(POLL_MS, (cx) => this.refresh(cx));
     cx.timer.every(1000, (cx) => {
       const selected = shared("jira.board") ?? this.defaultId;
-      if (selected && selected !== this.selectedId) {
-        this.selectedId = selected;
-        this.refresh(cx);
-      }
+      const board = this.boards.find((item) => item.id === selected);
+      if (board && selected !== this.selectedId) this.select(board, cx, false);
     });
+  }
+
+  updateBoardPicker(state) {
+    this.localRevision = state.revision;
+    this.boards = [...this.jiraBoards.filter((board) => !state.hiddenJira.includes(board.id)), ...state.boards];
+    this.defaultId = this.boards.find((board) => board.id === this.jiraDefaultId)?.id ?? this.boards[0]?.id ?? null;
+  }
+
+  updateLocalBoards(state, cx) {
+    this.updateBoardPicker(state);
+    const board = this.boards.find((item) => item.id === shared("jira.board"))
+      ?? this.boards.find((item) => item.id === this.defaultId);
+    if (board && (board.id !== this.selectedId || board.kind === "local")) {
+      this.select(board, cx);
+    } else if (!board) {
+      this.selectedId = null;
+      this.data = null;
+      this.error = null;
+      setShared("jira.board", null);
+      setShared("jira.board.name", null);
+    }
+    cx.notify();
+  }
+
+  openBoardAction(action, details = {}) {
+    const menu = action === "board-menu";
+    openOverlay({
+      mod: "boardino-board-strip",
+      kind: menu ? "popup" : "dialog",
+      width: menu ? 170 : 360,
+      props: { boardinoAction: action, ...details },
+    });
+  }
+
+  initOverlay(cx) {
+    const p = props();
+    if (!["create-board", "create-card", "edit-card"].includes(this.overlay)) return;
+    this.input = InputState.new({ value: p.title ?? "" });
+    this.input.on("submit", (_event, cx) => this.submitBoardAction(cx));
+    this.input.focus();
+  }
+
+  submitBoardAction(cx) {
+    const p = props();
+    const state = localState();
+    const board = state.boards.find((item) => item.id === p.boardId);
+    const title = this.input?.value().trim();
+    if (this.input && !title) {
+      this.formError = "Enter a name.";
+      cx.notify();
+      return;
+    }
+    if (this.overlay === "create-board") {
+      const id = `local-${localId()}`;
+      state.boards = [...state.boards, { id, name: title, kind: "local", cards: [] }];
+      setShared("jira.board", id);
+      setShared("jira.board.name", title);
+    } else if (this.overlay === "delete-board") {
+      if (p.kind === "local") state.boards = state.boards.filter((item) => item.id !== p.boardId);
+      else state.hiddenJira = [...new Set([...state.hiddenJira, p.boardId])];
+    } else if (board && this.overlay === "create-card") {
+      const lane = LOCAL_LANES.find((item) => item.id === p.lane);
+      if (lane) board.cards.push({ key: `local-card-${localId()}`, title, lane: lane.id });
+    } else if (board && this.overlay === "edit-card") {
+      const card = board.cards.find((item) => item.key === p.cardKey);
+      if (card) card.title = title;
+    }
+    saveLocalState(state);
+    closeOverlay(p.overlay);
+  }
+
+  renderBoardAction(t) {
+    const p = props();
+    const button = (id, label, primary, action) => h_flex().id(id).h(30).px(10).items_center().rounded(6)
+      .bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
+      .cursor_pointer().hover((el) => el.opacity(0.85)).on_click(action).child(label);
+    if (this.overlay === "board-menu") {
+      return v_flex().w_full().p(5).bg(t.popover).text_size(12)
+        .child(button("boardino-delete-menu", p.kind === "local" ? "Delete Board…" : "Remove Board…", false, () => {
+          closeOverlay(p.overlay);
+          this.openBoardAction("delete-board", { boardId: p.boardId, boardName: p.boardName, kind: p.kind });
+        }));
+    }
+    const deleting = this.overlay === "delete-board";
+    const removing = deleting && p.kind !== "local";
+    const label = removing ? "Remove Board" : deleting ? "Delete Board"
+      : this.overlay === "create-board" ? "Create Board" : this.overlay === "create-card" ? "Add Card" : "Edit Card";
+    const detail = removing ? `Remove “${p.boardName}” from this Boardino picker? The Jira board will remain.`
+      : deleting ? `Delete “${p.boardName}” and all its local cards? This cannot be undone.`
+        : this.overlay === "create-board" ? "This board and its cards are stored on this Herdr host." : "";
+    return v_flex().w_full().p(16).gap(10).bg(t.popover).text_color(t.foreground).text_size(12)
+      .child(div().text_size(15).font_semibold().child(label))
+      .when(Boolean(detail), (el) => el.child(div().text_color(t.muted).child(detail)))
+      .when(Boolean(this.input), (el) => el
+        .child(div().text_color(t.muted).child(this.overlay === "create-board" ? "Board name" : "Card title"))
+        .child(Input.new(this.input).h(34).px(8).rounded(6).border_1().border_color(t.input).bg(t.background)))
+      .when(Boolean(this.formError), (el) => el.child(div().text_color(t.blocked).child(this.formError)))
+      .child(h_flex().gap(8).justify_end()
+        .child(button("boardino-board-cancel", "Cancel", false, () => closeOverlay(p.overlay)))
+        .child(button("boardino-board-submit", this.overlay === "edit-card" ? "Save" : label, true,
+          (_event, cx) => this.submitBoardAction(cx))));
   }
 
   syncNativeChat() {
@@ -131,13 +274,25 @@ export default class JiraBoardStrip extends View {
         const listed = await exec(BIN(), ["boards", "--json"], { timeout: 30000 });
         if (listed.code !== 0) throw new Error((listed.stderr || listed.stdout).trim());
         const config = JSON.parse(listed.stdout);
-        this.boards = config.boards ?? [];
-        this.defaultId = config.default ?? this.boards[0]?.id ?? null;
-        const next = shared("jira.board") ?? this.defaultId;
+        this.jiraBoards = config.boards ?? [];
+        this.jiraDefaultId = config.default;
+        this.updateBoardPicker(localState());
+        const board = this.boards.find((item) => item.id === shared("jira.board"))
+          ?? this.boards.find((item) => item.id === this.defaultId);
+        const next = board?.id ?? null;
         if (next !== this.selectedId) this.selectedId = next;
-        if (!this.selectedId) throw new Error("No Jira board is configured");
+        if (!board) {
+          this.data = null;
+          this.error = null;
+          return;
+        }
         const boardId = this.selectedId;
         requestedId = boardId;
+        if (board.kind === "local") {
+          this.applyData(localBoardData(board), boardId);
+          this.error = null;
+          return;
+        }
         const cached = this.boardCache.get(boardId);
         if (!force && cached && Date.now() - cached.fetchedAt < POLL_MS) {
           this.applyData(cached.data, boardId);
@@ -158,10 +313,12 @@ export default class JiraBoardStrip extends View {
         }
         this.hydrateParents(boardId, data, cx);
       } catch (e) {
-        this.error = String(e?.message ?? e) || "Jira sync failed";
+        if (this.selectedId === requestedId && this.data?.board?.kind !== "local") {
+          this.error = String(e?.message ?? e) || "Jira sync failed";
+        }
       } finally {
         this.loading = false;
-        if (this.selectedId !== requestedId && this.selectedId) this.refresh(cx);
+        if (this.selectedId !== requestedId && this.selectedId && this.data?.board?.kind !== "local") this.refresh(cx);
         cx.notify();
       }
     });
@@ -261,12 +418,19 @@ export default class JiraBoardStrip extends View {
     });
   }
 
-  select(board, cx) {
+  select(board, cx, publish = true) {
     this.selectedId = board.id;
-    setShared("jira.board", board.id);
-    setShared("jira.board.name", board.name);
-    this.data = this.boardCache.get(board.id)?.data ?? null;
+    if (publish) {
+      setShared("jira.board", board.id);
+      setShared("jira.board.name", board.name);
+    }
     this.error = null;
+    if (board.kind === "local") {
+      this.applyData(localBoardData(board), board.id);
+      cx.notify();
+      return;
+    }
+    this.data = this.boardCache.get(board.id)?.data ?? null;
     cx.notify();
     this.refresh(cx);
   }
@@ -278,7 +442,7 @@ export default class JiraBoardStrip extends View {
   }
 
   beginDrag(issue, columnId, event, cx) {
-    this.drag = { issue, from: columnId, start: event.position };
+    this.drag = { issue, from: columnId, start: event.position, boardId: this.selectedId };
     this.dragOver = columnId;
     this.suppressClick = false;
     cx.notify();
@@ -308,7 +472,23 @@ export default class JiraBoardStrip extends View {
     }
     const target = this.data?.columns?.find((column) => column.id === this.dragOver);
     this.dragOver = null;
-    if (!target || target.id === drag.from || !target.transitionStatus) {
+    if (!target || target.id === drag.from || this.selectedId !== drag.boardId) {
+      cx.notify();
+      return;
+    }
+    if (drag.issue.localBoardId) {
+      const state = localState();
+      const board = state.boards.find((item) => item.id === drag.boardId);
+      const lane = LOCAL_LANES.find((item) => target.id === `${board?.id}:${item.id}`);
+      const card = board?.cards.find((item) => item.key === drag.issue.key);
+      if (lane && card) {
+        card.lane = lane.id;
+        saveLocalState(state);
+        this.updateLocalBoards(localState(), cx);
+      } else cx.notify();
+      return;
+    }
+    if (!target.transitionStatus) {
       cx.notify();
       return;
     }
@@ -318,9 +498,9 @@ export default class JiraBoardStrip extends View {
       try {
         const result = await exec(BIN(), ["transition", "--key", drag.issue.key, "--status", target.transitionStatus, "--json"], { timeout: 120000 });
         if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
-        this.boardCache.delete(this.selectedId);
+        this.boardCache.delete(drag.boardId);
         this.saveBoardCache();
-        this.refresh(cx, true);
+        if (this.selectedId === drag.boardId) this.refresh(cx, true);
       } catch (e) {
         this.error = `Move failed: ${String(e?.message ?? e)}`;
       } finally {
@@ -350,25 +530,38 @@ export default class JiraBoardStrip extends View {
   boardButton(t, board, cx) {
     const active = board.id === this.selectedId;
     const syncing = this.refreshingBoards.has(board.id);
+    const menu = (_event, cx) => {
+      cx.stop_propagation();
+      this.openBoardAction("board-menu", { boardId: board.id, boardName: board.name, kind: board.kind ?? "jira" });
+    };
     if (this.boardsCollapsed) {
       return h_flex().id(`jira-board-${board.id}`).size(30).flex_none().items_center().justify_center().rounded(6)
         .bg(active ? t.selected : t.chrome).text_color(active ? t.foreground : t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .cursor_pointer().tooltip(`${board.name} · ${board.project ?? ""}`)
+        .on_mouse_down("right", menu)
         .on_click(() => this.select(board, cx))
         .child(div().font_family("JetBrains Mono").font_semibold().text_size(10).child(this.boardCode(board)));
     }
     return h_flex().id(`jira-board-${board.id}`).h(32).px(8).gap(7).items_center().rounded(6)
       .bg(active ? t.selected : t.chrome).text_color(active ? t.foreground : t.muted)
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("right", menu)
       .cursor_pointer().on_click(() => this.select(board, cx))
       .child(svg("mods/strip-tabs/square-kanban.svg").size(13))
       .child(div().flex_1().min_w(0).truncate().text_size(10.5).child(board.name))
-      .child(div().text_size(9).text_color(t.dim).child(board.project ?? ""))
-      .child(h_flex().id(`jira-board-sync-${board.id}`).size(20).flex_none().items_center().justify_center().rounded(4)
+      .child(div().text_size(9).text_color(t.dim).child(board.kind === "local" ? "LOCAL" : board.project ?? ""))
+      .when(board.kind !== "local", (el) => el.child(h_flex().id(`jira-board-sync-${board.id}`).size(20).flex_none().items_center().justify_center().rounded(4)
         .hover((s) => s.bg(t.hover)).cursor_pointer().tooltip(syncing ? `Syncing ${board.name}…` : `Sync ${board.name}`)
         .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.syncBoard(board, clickCx); })
-        .child(div().font_family("JetBrains Mono").text_size(12).text_color(syncing ? t.accent : t.dim).child(syncing ? "…" : "↻")));
+        .child(div().font_family("JetBrains Mono").text_size(12).text_color(syncing ? t.accent : t.dim).child(syncing ? "…" : "↻"))));
+  }
+
+  createBoardButton(t, compact) {
+    return h_flex().id("boardino-create-board").h(30).w(compact ? 30 : LEFT_W).px(8).gap(6)
+      .items_center().rounded(6).bg(t.chrome).text_color(t.muted).text_size(11).cursor_pointer()
+      .hover((el) => el.bg(t.hover).text_color(t.foreground)).tooltip("Create Board")
+      .on_click(() => this.openBoardAction("create-board")).child(compact ? "+" : "+ Create Board");
   }
 
   boardsView(t, status, cx) {
@@ -379,7 +572,7 @@ export default class JiraBoardStrip extends View {
           .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.toggleBoards(clickCx); })
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11)))
         .children(this.boards.map((board) => this.boardButton(t, board, cx)))
-        .when(!this.boards.length, (el) => el.child(div().size(30).text_size(10).text_color(t.dim).child("—")));
+        .child(this.createBoardButton(t, true));
     }
     return v_flex().id("jira-boards").w(LEFT_W).flex_none().min_h(0).gap(5).overflow_y_scrollbar()
       .child(h_flex().h(20).px(3).items_center().gap(5)
@@ -391,7 +584,7 @@ export default class JiraBoardStrip extends View {
           .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.toggleBoards(clickCx); })
           .child(svg("mods/workspace-chrome/chevron-left.svg").size(11))))
       .children(this.boards.map((board) => this.boardButton(t, board, cx)))
-      .when(!this.boards.length, (el) => el.child(div().px(4).text_size(11).text_color(t.dim).child("No boards configured")))
+      .child(this.createBoardButton(t, false))
       .child(div().px(4).pt(4).text_size(10).text_color(this.error ? t.blocked : t.dim).child(this.error ?? "Click a lane header to collapse it · drag cards to move them"));
   }
 
@@ -411,27 +604,28 @@ export default class JiraBoardStrip extends View {
   }
 
   issueCard(t, issue, columnId, compact = false) {
-    return v_flex().id(`boardino-issue-${issue.key}`).min_h(compact ? 66 : CARD_H).flex_none().px(8).py(5).rounded(7)
+    return v_flex().id(`boardino-issue-${issue.key}`).min_h(issue.localBoardId ? 42 : compact ? 66 : CARD_H).flex_none().px(8).py(5).rounded(7)
       .border_1().border_color(t.border).bg(t.raised).cursor_pointer()
-      .hover((s) => s.bg(t.hover)).tooltip(`${issue.key} · ${issue.status}\n${issue.title}`)
+      .hover((s) => s.bg(t.hover)).tooltip(issue.localBoardId ? issue.title : `${issue.key} · ${issue.status}\n${issue.title}`)
       .when(this.drag?.issue.key === issue.key, (el) => el.opacity(0.55))
       .on_mouse_down("left", (event, cx) => { cx.stop_propagation(); this.beginDrag(issue, columnId, event, cx); })
       .on_click((_e, cx) => {
         cx.stop_propagation();
         if (this.suppressClick) { this.suppressClick = false; return; }
-        this.selectIssue(issue);
+        if (issue.localBoardId) this.openBoardAction("edit-card", { boardId: issue.localBoardId, cardKey: issue.key, title: issue.title });
+        else this.selectIssue(issue);
       })
-      .child(h_flex().min_h(15).gap(6).items_center()
+      .when(!issue.localBoardId, (el) => el.child(h_flex().min_h(15).gap(6).items_center()
         .child(div().text_size(10.5).font_medium().text_color(t.muted).child(issue.key))
         .child(div().flex_1())
         .when(!compact && Boolean(issue.parent?.key), (el) => el
           .child(div().max_w(150).tooltip(`${issue.parent.key} · ${issue.parent.title}`)
             .text_size(9.5).text_color(t.accent).child(`${issue.parent.key} · ${issue.parent.title}`)))
-        .child(div().size(7).rounded(4).bg(colorFor(t, issue.category))))
+        .child(div().size(7).rounded(4).bg(colorFor(t, issue.category)))))
       .child(div().min_w(0).text_size(11.5).text_color(t.foreground).child(issue.title))
-      .child(h_flex().min_h(13).gap(5).items_center()
+      .when(!issue.localBoardId, (el) => el.child(h_flex().min_h(13).gap(5).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(9.5).text_color(t.dim).child(issue.status))
-        .child(div().text_size(9.5).text_color(t.dim).child(issue.assignee)));
+        .child(div().text_size(9.5).text_color(t.dim).child(issue.assignee))));
   }
 
   groupCard(t, group, columnId) {
@@ -472,7 +666,15 @@ export default class JiraBoardStrip extends View {
         .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.toggleColumn(column.id, clickCx); })
         .child(svg("mods/workspace-chrome/chevron-left.svg").size(11).flex_none())
         .child(div().text_size(10.5).font_medium().text_color(t.muted).child(column.name))
-        .child(div().text_size(10).text_color(t.dim).child(String(issues.length))))
+        .child(div().text_size(10).text_color(t.dim).child(String(issues.length)))
+        .when(this.data?.board?.kind === "local", (el) => el.child(div().flex_1()).child(
+          h_flex().id(`boardino-add-card-${column.id}`).h(20).px(6).rounded(4).items_center().text_size(10)
+            .text_color(t.muted).hover((el) => el.bg(t.hover)).cursor_pointer().child("+ Card")
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              const boardId = this.data.board.id;
+              this.openBoardAction("create-card", { boardId, lane: column.id.slice(boardId.length + 1) });
+            }))))
       .child(v_flex().flex_1().min_h(0).gap(5).overflow_y_scrollbar()
         .when(!issues.length, (el) => el.child(div().px(3).text_size(11).text_color(t.border).child("—")))
         .children(groups.map((group) => this.groupCard(t, group, column.id))));
@@ -480,6 +682,7 @@ export default class JiraBoardStrip extends View {
 
   render(cx) {
     const t = theme();
+    if (this.overlay) return this.renderBoardAction(t);
     const boardName = this.data?.board?.name ?? shared("jira.board.name") ?? "Standup";
     const columns = this.data?.columns ?? [];
     const collapsedCount = columns.filter((column) => this.collapsed[column.id]).length;
@@ -492,7 +695,7 @@ export default class JiraBoardStrip extends View {
       ? expandedCount * laneWidth + collapsedCount * 30 + Math.max(0, columns.length - 1) * LANE_GAP
       : 0;
     const overflowing = this.lanesWidth > 0 && contentWidth > this.lanesWidth + 1;
-    const status = this.transitioning ? `Moving ${this.transitioning}…` : this.loading ? (this.data ? "Refreshing Jira…" : "Checking Jira…") : this.refreshingBoards.has(this.selectedId) ? "Syncing Jira…" : this.hydrating.has(this.selectedId) ? "Linking subtasks…" : this.error ? "Jira check failed" : `Jira checked ${ago(this.data?.checked)}`;
+    const status = this.data?.board?.kind === "local" ? "Local board" : this.transitioning ? `Moving ${this.transitioning}…` : this.loading ? (this.data ? "Refreshing Jira…" : "Checking Jira…") : this.refreshingBoards.has(this.selectedId) ? "Syncing Jira…" : this.hydrating.has(this.selectedId) ? "Linking subtasks…" : this.error ? "Jira check failed" : `Jira checked ${ago(this.data?.checked)}`;
     return h_flex().id("boardino-board-strip").size_full().h_full().min_w(0).min_h(0).gap(8).px(8).py(6)
       .bg(t.canvas).text_color(t.foreground)
       .on_window_mouse_move((event, moveCx) => {

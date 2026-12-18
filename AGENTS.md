@@ -38,3 +38,5 @@ Verify that the app loads the layout, the board shows Jira cards, and a card ope
 ## Preserve machine-local state
 
 Keep existing `~/.claude/herdr/boardino/chats.json`, `artifacts.json`, `exports/`, and `local.json` intact. They are intentionally outside Git. Existing agent conversations also depend on the agent's own saved sessions and any live Herdr Core terminals. A fresh install does not migrate those records, sessions, Jira credentials, or the company-specific artifact export action. If the user asks to migrate them, handle that separately and keep credentials and company-specific settings out of the repository.
+
+Local boards, local cards, and Jira boards removed from the picker are stored in Herdr's shared state on the host under `boardino.localBoards`. Preserve that key when updating an installation.

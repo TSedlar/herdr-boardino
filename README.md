@@ -10,6 +10,12 @@ directory is the single release bundle for them.
 
 Configure boards in the host-local Jira settings.
 
+Use **Create Board** in the board picker for a host-local board with To Do,
+In Progress, and Done lanes. Expand a lane and use **+ Card** to add work.
+Click a local card to edit its title or drag it to change lanes. Right-click
+a local board to delete it after confirmation. Right-clicking a Jira board
+can remove it from the local picker without changing Jira.
+
 Boardino caches each board overview locally and keeps stale cards visible while
 the next refresh runs. The overview uses one bulk Jira search; parent links for
 subtasks are hydrated afterward, and full issue details are fetched only when an
