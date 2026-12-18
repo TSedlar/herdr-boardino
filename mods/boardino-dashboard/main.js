@@ -85,9 +85,20 @@ export default class JiraDashboard extends View {
   findDashboardPane() {
     const direct = this.p?.pane ? panes().find((pane) => pane.pane === this.p.pane) : null;
     if (direct) return direct;
-    const dashboardTab = spaces().flatMap((space) => space.tabs ?? [])
-      .find((tab) => tab.name === `${this.key} Dashboard`);
-    return panes().find((pane) => pane.mod === "boardino-dashboard" && (!dashboardTab || pane.tab === dashboardTab.id)) ?? null;
+    const allSpaces = spaces();
+    const preferredSpaces = [
+      allSpaces.find((space) => space.id === this.dashboardSpaceId),
+      allSpaces.find((space) => space.active),
+      ...allSpaces,
+    ].filter(Boolean).filter((space, index, list) => list.findIndex((item) => item.id === space.id) === index);
+    const dashboardName = `${this.key} Dashboard`;
+    const dashboardTab = preferredSpaces
+      .flatMap((space) => (space.tabs ?? []).map((tab) => ({ tab, space })))
+      .find(({ tab }) => tab.name === dashboardName && tab.active)
+      ?? preferredSpaces.flatMap((space) => (space.tabs ?? []).map((tab) => ({ tab, space })))
+        .find(({ tab }) => tab.name === dashboardName);
+    if (!dashboardTab) return null;
+    return panes().find((pane) => pane.mod === "boardino-dashboard" && pane.tab === dashboardTab.tab.id) ?? null;
   }
 
   load(cx) {
