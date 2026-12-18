@@ -8,6 +8,7 @@ const BIN = () => `${home()}/.claude/herdr/bin/boardino`;
 const REFRESH_MS = 5000;
 const DASHBOARD_CACHE_KEY = "boardino.dashboardCache";
 const MAX_DASHBOARD_CACHE = 40;
+const pendingChatTerminals = new Map();
 const FALLBACK_AGENT_RUNS = {
   claude: ["claude"],
   codex: ["codex", "--no-daemon"],
@@ -65,6 +66,13 @@ function terminalList(value) {
   return [];
 }
 
+function terminalResumes(terminal, resumeId) {
+  const words = (terminal.argv ?? []).flatMap((arg) => String(arg).split(/[\s'"]+/));
+  return words.some((word, index) =>
+    (word === "resume" || word === "--resume" || word === "--session-id") && words[index + 1] === resumeId
+    || word === `--resume=${resumeId}` || word === `--session-id=${resumeId}`);
+}
+
 
 function readDashboardCache() {
   try {
@@ -96,7 +104,6 @@ export default class JiraDashboard extends View {
     this.p = props() ?? {};
     this.key = this.p.key;
     this.dashboardSpaceId = spaces().find((item) => item.active)?.id ?? null;
-    this.chatSessions = new Map();
     this.chatTerminalError = null;
     this.dashboardCache = readDashboardCache();
     const cached = this.dashboardCache.get(this.key) ?? {};
@@ -364,12 +371,6 @@ export default class JiraDashboard extends View {
     return this.chatId(chat).replace(/[^a-z0-9._:-]/gi, "-").slice(0, 64);
   }
 
-  chatSession(chat) {
-    const id = this.chatId(chat);
-    if (!this.chatSessions.has(id)) this.chatSessions.set(id, { pending: null });
-    return this.chatSessions.get(id);
-  }
-
   agentFor(chat) {
     const wanted = normalizedAgentKey(chat?.agentKey ?? chat?.agent);
     const found = this.agents.find((agent) => normalizedAgentKey(agent.key) === wanted || normalizedAgentKey(agent.name) === wanted);
@@ -392,15 +393,43 @@ export default class JiraDashboard extends View {
 
   async findNativeTerminal(chat) {
     const label = this.chatLabel(chat);
-    try {
-      const result = await hc(["ls", "--json", "--label", `boardino.chat=${label}`]);
-      if (result.code !== 0) return null;
+    const resumeId = chat.record?.resumeId;
+    const agentKey = normalizedAgentKey(chat.agentKey);
+    const list = async (args) => {
+      const result = await hc(["ls", "--json", ...args]);
       const payload = parseJson(result.stdout);
-      const terminal = terminalList(payload).find((item) => item?.state === "live");
-      return terminalAddress(terminal);
-    } catch {
-      return null;
+      if (result.code !== 0 || !payload) throw new Error("Could not check live Herdr sessions. Select the chat to retry.");
+      return terminalList(payload).filter((item) => item.state === "live" && item.address);
+    };
+    const labeled = await list(["--label", `boardino.chat=${label}`]);
+    if (!resumeId || !this.resumeSupported(chat.agentKey)) return labeled[0]?.address ?? null;
+
+    // Older Boardino versions parked native panes without a chat label.
+    const live = await list([]);
+    const labeledAddresses = new Set(labeled.map((item) => item.address));
+    const candidates = new Map(labeled.map((item) => [item.address, item]));
+    for (const item of live) {
+      const reported = normalizedAgentKey(item.agent);
+      if (!reported || agentKey.includes(reported) || reported.includes(agentKey)) candidates.set(item.address, item);
     }
+    const details = await Promise.all([...candidates.keys()].map(async (address) => {
+      const result = await hc(["get", address, "--json"]);
+      const terminal = parseJson(result.stdout);
+      if (result.code !== 0 || !terminal) throw new Error("A Herdr session changed during lookup. Select the chat to retry.");
+      return { ...terminal, address };
+    }));
+    const matches = details.filter((item) => item.state === "live"
+      && (terminalResumes(item, resumeId) || labeledAddresses.has(item.address)));
+    matches.sort((a, b) => (a.created_ms ?? Infinity) - (b.created_ms ?? Infinity));
+    if (!agentKey.includes("codex")) return matches[0]?.address ?? null;
+
+    for (const terminal of matches) {
+      const result = await hc(["read", terminal.address]);
+      if (result.code !== 0) throw new Error("Could not inspect the existing Codex terminal. Select the chat to retry.");
+      if (!/conversation is open in another app/i.test(result.stdout)) return terminal.address;
+    }
+    if (matches.length) return matches[0].address;
+    return null;
   }
 
   async startNativeTerminal(chat) {
@@ -428,25 +457,27 @@ export default class JiraDashboard extends View {
       return;
     }
     const chatId = this.chatId(chat);
-    const current = shared("boardino.nativeChat");
-    if (this.p.nativeRail && current?.tab === tab && current.chatId === chatId) {
-      run("pane.focus", { terminal: current.address });
-      return;
-    }
     const token = `${tab}:${chatId}:${Date.now()}`;
     setShared("boardino.chatRequest", token);
     this.chatTerminalError = null;
-    const session = this.chatSession(chat);
-    if (!session.pending) {
-      session.pending = (async () => {
+    const machine = spaces().find((space) => space.active)?.machine ?? "";
+    const launchKey = `${machine}:${chatId}`;
+    if (!pendingChatTerminals.has(launchKey)) {
+      const launch = (async () => {
         return await this.findNativeTerminal(chat) ?? await this.startNativeTerminal(chat);
       })();
+      pendingChatTerminals.set(launchKey, launch);
     }
-    const pending = session.pending;
+    const pending = pendingChatTerminals.get(launchKey);
     cx.spawn(async (cx) => {
       try {
         const address = await pending;
         if (shared("boardino.chatRequest") !== token) return;
+        const current = shared("boardino.nativeChat");
+        if (this.p.nativeRail && current?.tab === tab && current.chatId === chatId && current.address === address) {
+          run("pane.focus", { terminal: address });
+          return;
+        }
         setShared("boardino.nativeChat", {
           tab, key: this.key, title: this.p.title, chatId, address, chatName: chat.name, agentKey: chat.agentKey,
         });
@@ -456,7 +487,7 @@ export default class JiraDashboard extends View {
           if (this.p.nativeRail) notify({ title: "Could not open chat", body: this.chatTerminalError, level: "error" });
         }
       } finally {
-        if (session.pending === pending) session.pending = null;
+        if (pendingChatTerminals.get(launchKey) === pending) pendingChatTerminals.delete(launchKey);
         cx.notify();
       }
     });
@@ -764,8 +795,10 @@ export default class JiraDashboard extends View {
 
   discoverChatSession(record, afterMs, cx, attempt = 0) {
     if (!record?.id || record.resumeId || !this.resumeSupported(record.agentKey)) return;
-    if (this.resumeDiscovering.has(record.id)) return;
-    if (attempt === 0) this.resumeDiscovering.add(record.id);
+    if (attempt === 0) {
+      if (this.resumeDiscovering.has(record.id)) return;
+      this.resumeDiscovering.add(record.id);
+    }
     const delay = attempt === 0 ? 700 : 2200;
     cx.timer.after(delay, () => {
       cx.spawn(async (cx) => {
