@@ -16,6 +16,11 @@ internal Overview / Chats / Artifacts tab row; artifact previews stay inside
 that dashboard pane. Artifacts are intentionally stored locally by Boardino
 rather than as Jira attachments:
 
+Chat records retain the native agent session ID when Boardino can find it. Closing
+an agent tab therefore leaves a resumable chat entry in the dashboard; clicking
+it uses `codex resume <id>` or `claude --resume <id>` instead of starting a new
+conversation.
+
 ```sh
 ~/.claude/herdr/bin/boardino artifact create \
   --key DOC-123 --kind document --title "Design notes" \

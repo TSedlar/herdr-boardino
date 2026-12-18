@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import uuid
@@ -314,16 +315,88 @@ def chat_create(key, name, agent_key, agent, task):
     return chat
 
 
-def chat_update(chat_id, state=None):
+def chat_update(chat_id, state=None, resume_id=None):
     chats = read_chats()
     chat = next((c for c in chats if c.get("id") == chat_id), None)
     if not chat:
         raise RuntimeError(f"chat {chat_id!r} was not found")
     if state:
         chat["state"] = state
+    if resume_id:
+        chat["resumeId"] = resume_id
     chat["updatedAt"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     write_chats(chats)
     return chat
+
+
+def _message_text(value):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(part.get("text", "") for part in value if isinstance(part, dict))
+    if isinstance(value, dict):
+        return value.get("text", "") or value.get("content", "") or ""
+    return ""
+
+
+def _codex_session(task, after_ms):
+    matches = []
+    for db in sorted(Path.home().glob(".codex/thread_history_*.sqlite")):
+        try:
+            with sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=0.5) as connection:
+                rows = connection.execute(
+                    "SELECT thread_id, created_at_ms, item_json FROM thread_items "
+                    "WHERE item_type = 'userMessage' AND created_at_ms >= ? ORDER BY created_at_ms DESC",
+                    (after_ms or 0,),
+                )
+                for thread_id, created_at_ms, item_json in rows:
+                    try:
+                        item = json.loads(item_json)
+                    except json.JSONDecodeError:
+                        continue
+                    content = _message_text(item.get("content"))
+                    if content == task or (task and task in content):
+                        matches.append((created_at_ms, thread_id))
+        except (OSError, sqlite3.Error):
+            continue
+    if not matches:
+        return None
+    return max(matches)[1]
+
+
+def _claude_session(task, after_ms):
+    matches = []
+    project_root = Path.home() / ".claude/projects"
+    if not project_root.exists():
+        return None
+    for path in project_root.glob("**/*.jsonl"):
+        try:
+            if after_ms and path.stat().st_mtime * 1000 < after_ms:
+                continue
+            with path.open() as handle:
+                for line in handle:
+                    try:
+                        item = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    message = item.get("message", item)
+                    content = _message_text(message.get("content") if isinstance(message, dict) else message)
+                    if content == task or (task and task in content):
+                        matches.append((item.get("timestamp") or "", path.stat().st_mtime, path.stem))
+                        break
+        except (OSError, ValueError):
+            continue
+    if not matches:
+        return None
+    return max(matches)[2]
+
+
+def chat_discover(agent_key, task, after_ms=None):
+    if not task:
+        raise RuntimeError("chat discover requires --body with the original task")
+    key = (agent_key or "").lower()
+    session_id = _codex_session(task, after_ms) if "codex" in key else _claude_session(task, after_ms) if "claude" in key else None
+    return {"agentKey": agent_key, "sessionId": session_id}
 
 
 def chat_delete(chat_id):
@@ -349,7 +422,7 @@ def artifact_delete(artifact_id):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("boards", "sync", "view", "transition", "comment", "artifact", "chat", "local"))
-    parser.add_argument("artifact_action", nargs="?", choices=("list", "get", "create", "update", "export", "delete"))
+    parser.add_argument("artifact_action", nargs="?", choices=("list", "get", "create", "update", "export", "delete", "discover"))
     parser.add_argument("--board")
     parser.add_argument("--key")
     parser.add_argument("--status")
@@ -365,6 +438,8 @@ def main():
     parser.add_argument("--name")
     parser.add_argument("--agent-key")
     parser.add_argument("--state")
+    parser.add_argument("--resume-id")
+    parser.add_argument("--after-ms", type=int)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     config, boards = read_config()
@@ -416,11 +491,13 @@ def main():
             elif args.artifact_action == "create":
                 result = chat_create(args.key, args.name, args.agent_key, args.agent, args.body)
             elif args.artifact_action == "update":
-                result = chat_update(args.id, args.state)
+                result = chat_update(args.id, args.state, args.resume_id)
+            elif args.artifact_action == "discover":
+                result = chat_discover(args.agent_key, args.body, args.after_ms)
             elif args.artifact_action == "delete":
                 result = chat_delete(args.id)
             else:
-                raise RuntimeError("chat requires list, create, update, or delete")
+                raise RuntimeError("chat requires list, create, update, discover, or delete")
             print(json.dumps(result))
         except (RuntimeError, OSError) as exc:
             fail(str(exc))

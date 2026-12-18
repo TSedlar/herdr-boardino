@@ -28,6 +28,7 @@ export default class JiraDashboard extends View {
     this.notice = null;
     this.chatRecords = [];
     this.chatLoading = false;
+    this.resumeDiscovering = new Set();
     this.agents = [];
     this.loading = true;
     cx.spawn(async (cx) => {
@@ -104,6 +105,7 @@ export default class JiraDashboard extends View {
         const result = await exec(BIN(), ["chat", "list", "--key", this.key, "--json"], { timeout: 30000 });
         if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
         this.chatRecords = JSON.parse(result.stdout).chats ?? [];
+        this.chatRecords.forEach((record) => this.discoverChatSession(record, this.chatStartMs(record), cx));
       } catch (e) {
         this.chatRecords = [];
       } finally {
@@ -217,6 +219,7 @@ export default class JiraDashboard extends View {
           task,
           focus: false,
         });
+        this.discoverChatSession(record, Date.now(), cx);
       } catch (e) {
         this.notice = String(e?.message ?? e) || "Could not create chat record";
       }
@@ -248,7 +251,15 @@ export default class JiraDashboard extends View {
       cx.notify();
       return;
     }
-    run("tab.new", { space: chat.space.id, name: chat.name, argv: agent.run, task: chat.record?.task ?? `Resume work on Jira ${this.key}.`, focus: false });
+    const resumeArgv = this.resumeArgv(agent, chat.record?.resumeId);
+    run("tab.new", {
+      space: chat.space.id,
+      name: chat.name,
+      argv: resumeArgv ?? agent.run,
+      ...(resumeArgv ? {} : { task: chat.record?.task ?? `Resume work on Jira ${this.key}.` }),
+      focus: false,
+    });
+    this.notice = resumeArgv ? `Resuming ${chat.name}` : `Started a new ${agent.name} session; its previous session was not found.`;
     this.updateChatRecord(chat, "open", cx);
   }
 
@@ -436,7 +447,7 @@ export default class JiraDashboard extends View {
       .child(this.programIcon(program, 16, t.foreground))
       .child(v_flex().flex_1().min_w(0)
         .child(div().truncate().text_size(12).text_color(t.foreground).child(chat.name))
-        .child(div().text_size(10.5).text_color(tab?.status === "blocked" ? t.blocked : t.dim).child(tab?.status ?? (closed ? "closed · click to reopen" : "idle"))))
+        .child(div().text_size(10.5).text_color(tab?.status === "blocked" ? t.blocked : t.dim).child(tab?.status ?? (closed ? (chat.record?.resumeId ? "closed · click to resume" : "closed · click to reopen") : "idle"))))
       .child(this.iconButton(t, `boardino-chat-${archived ? "restore" : "archive"}-${id}`, "mods/workspace-chrome/archive.svg", archived ? "Restore chat" : "Archive chat", (_e, clickCx) => archived ? this.restoreChat(chat, clickCx) : this.archiveChat(chat, clickCx)))
       .child(this.iconButton(t, `boardino-chat-delete-${id}`, "mods/board-strip/icons/trash-2.svg", "Delete chat", (_e, clickCx) => this.deleteChat(chat, clickCx)));
   }
@@ -460,6 +471,63 @@ export default class JiraDashboard extends View {
         .child(div().text_size(10).text_color(t.dim).child(`${kind}${artifact.createdAt ? ` · ${when(artifact.createdAt)}` : ""}`)));
   }
 
+  resumeSupported(agentKey) {
+    const key = String(agentKey ?? "").toLowerCase();
+    return key.includes("codex") || key.includes("claude");
+  }
+
+  chatStartMs(record) {
+    const value = Date.parse(record?.createdAt ?? "");
+    return Number.isFinite(value) ? value : 0;
+  }
+
+  resumeArgv(agent, resumeId) {
+    if (!agent?.run || !resumeId) return null;
+    const base = Array.isArray(agent.run) ? agent.run : [agent.run];
+    const key = String(agent.key ?? "").toLowerCase();
+    if (key.includes("codex")) return [...base, "resume", resumeId];
+    if (key.includes("claude")) return [...base, "--resume", resumeId];
+    return null;
+  }
+
+  discoverChatSession(record, afterMs, cx, attempt = 0) {
+    if (!record?.id || record.resumeId || !this.resumeSupported(record.agentKey)) return;
+    if (this.resumeDiscovering.has(record.id)) return;
+    if (attempt === 0) this.resumeDiscovering.add(record.id);
+    const delay = attempt === 0 ? 700 : 2200;
+    cx.timer.after(delay, () => {
+      cx.spawn(async (cx) => {
+        try {
+          const result = await exec(BIN(), [
+            "chat", "discover", "--agent-key", record.agentKey,
+            "--body", record.task ?? "", "--after-ms", String(afterMs ?? 0), "--json",
+          ], { timeout: 30000 });
+          if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
+          const found = JSON.parse(result.stdout);
+          if (found.sessionId) {
+            const saved = await exec(BIN(), [
+              "chat", "update", "--id", record.id, "--resume-id", found.sessionId, "--json",
+            ], { timeout: 30000 });
+            if (saved.code !== 0) throw new Error((saved.stderr || saved.stdout).trim());
+            const updated = JSON.parse(saved.stdout);
+            this.chatRecords = this.chatRecords.map((item) => item.id === updated.id ? updated : item);
+            this.resumeDiscovering.delete(record.id);
+            cx.notify();
+            return;
+          }
+        } catch (e) {
+          if (attempt >= 2) this.notice = String(e?.message ?? e) || "Could not save the agent session";
+        }
+        if (attempt < 2) {
+          this.discoverChatSession(record, afterMs, cx, attempt + 1);
+        } else {
+          this.resumeDiscovering.delete(record.id);
+        }
+        cx.notify();
+      });
+    });
+  }
+
   render(cx) {
     const t = theme();
     const d = this.data;
@@ -475,7 +543,7 @@ export default class JiraDashboard extends View {
     const header = h_flex().h(48).px(18).gap(10).items_center().flex_none().border_b(1).border_color(t.border)
       .child(svg("mods/strip-tabs/square-kanban.svg").size(15).text_color(t.accent))
       .child(v_flex().flex_1().min_w(0)
-        .child(div().text_size(10).font_semibold().text_color(t.muted).child("JIRA DASHBOARD"))
+        .child(div().text_size(10).font_semibold().text_color(t.muted).child("BOARDINO DASHBOARD"))
         .child(div().truncate().text_size(12.5).text_color(t.foreground).child(`${this.key} · ${title}`)))
       .child(this.button(t, "boardino-dashboard-open", "Open in Jira", () => exec("open", [`https://example.atlassian.net/browse/${this.key}`])));
 
