@@ -343,7 +343,7 @@ export default class JiraBoardStrip extends View {
   }
 
   issueCard(t, issue, columnId, compact = false) {
-    return v_flex().id(`boardino-issue-${issue.key}`).h(compact ? 66 : CARD_H).flex_none().px(8).py(5).rounded(7)
+    return v_flex().id(`boardino-issue-${issue.key}`).min_h(compact ? 66 : CARD_H).flex_none().px(8).py(5).rounded(7)
       .border_1().border_color(t.border).bg(t.raised).cursor_pointer()
       .hover((s) => s.bg(t.hover)).tooltip(`${issue.key} · ${issue.status}\n${issue.title}`)
       .when(this.drag?.issue.key === issue.key, (el) => el.opacity(0.55))
@@ -353,15 +353,15 @@ export default class JiraBoardStrip extends View {
         if (this.suppressClick) { this.suppressClick = false; return; }
         this.selectIssue(issue);
       })
-      .child(h_flex().h(15).gap(6).items_center()
+      .child(h_flex().min_h(15).gap(6).items_center()
         .child(div().text_size(10.5).font_medium().text_color(t.muted).child(issue.key))
         .child(div().flex_1())
         .when(!compact && Boolean(issue.parent?.key), (el) => el
-          .child(div().max_w(150).truncate().tooltip(`${issue.parent.key} · ${issue.parent.title}`)
+          .child(div().max_w(150).tooltip(`${issue.parent.key} · ${issue.parent.title}`)
             .text_size(9.5).text_color(t.accent).child(`${issue.parent.key} · ${issue.parent.title}`)))
         .child(div().size(7).rounded(4).bg(colorFor(t, issue.category))))
-      .child(div().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(issue.title))
-      .child(h_flex().h(13).gap(5).items_center()
+      .child(div().min_w(0).text_size(11.5).text_color(t.foreground).child(issue.title))
+      .child(h_flex().min_h(13).gap(5).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(9.5).text_color(t.dim).child(issue.status))
         .child(div().text_size(9.5).text_color(t.dim).child(issue.assignee)));
   }
@@ -371,9 +371,9 @@ export default class JiraBoardStrip extends View {
     const parent = group.parent ?? group.parentInfo;
     const count = group.children.length + (group.parent ? 1 : 0);
     return v_flex().id(`jira-group-${columnId}-${group.key}`).gap(4).p(4).rounded(7).border_1().border_color(t.border).bg(t.chrome)
-      .child(h_flex().h(18).gap(6).items_center()
+      .child(h_flex().min_h(18).gap(6).items_center()
         .child(div().text_size(10).font_medium().text_color(t.accent).child(parent.key))
-        .child(div().flex_1().min_w(0).truncate().text_size(10).text_color(t.muted).child(parent.title))
+        .child(div().flex_1().min_w(0).text_size(10).text_color(t.muted).child(parent.title))
         .child(div().text_size(9.5).text_color(t.dim).child(`${count} items`)))
       .when(Boolean(group.parent), (el) => el.child(this.issueCard(t, group.parent, columnId, true)))
       .children(group.children.map((issue) => this.issueCard(t, issue, columnId, true)));
@@ -396,7 +396,7 @@ export default class JiraBoardStrip extends View {
         .child(h_flex().w_full().h(20).items_center().justify_center()
           .child(div().text_size(10).text_color(t.dim).child(String(issues.length))));
     }
-    return v_flex().id(`jira-column-${column.id}`).w(LANE_W).flex_none().h_full().min_w(0).min_h(0).gap(5)
+    return v_flex().id(`jira-column-${column.id}`).h_full().flex_1().min_w(LANE_W).min_h(0).gap(5)
       .on_mouse_move((event, moveCx) => this.updateDrag(column.id, event, moveCx))
       .when(this.drag?.moved && this.dragOver === column.id, (el) => el.border_1().border_color(t.accent))
       .child(h_flex().id(`jira-column-header-${column.id}`).w_full().h(20).px(3).items_center().gap(5).cursor_pointer()
@@ -432,7 +432,7 @@ export default class JiraBoardStrip extends View {
       })
       .on_window_mouse_up("left", (_event, upCx) => this.finishDrag(upCx))
       .child(this.boardsView(t, status, cx))
-      .child(h_flex().id("jira-lanes").h_full().flex_1().min_w(0).min_h(0).gap(8).overflow_x_scrollbar().mode("always")
+      .child(h_flex().id("jira-lanes").h_full().flex_1().min_w(0).min_h(0).gap(8).overflow_x_scrollbar()
         .when(!columns.length, (el) => el.child(v_flex().flex_1().items_center().justify_center().text_size(11).text_color(t.dim).child(this.loading ? "Loading Jira…" : this.error ?? "No issues")))
         .children(columns.map((column) => this.columnView(t, column, cx))));
   }
