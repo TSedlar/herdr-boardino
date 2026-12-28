@@ -2,7 +2,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, hc, home, knownAgents, notify, panes, props, run, setShared, settings, shared, spaces, terminals, theme } from "herdr";
+import { closeOverlay, exec, hc, home, knownAgents, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme } from "herdr";
 
 const BIN = () => `${home()}/.claude/herdr/bin/boardino`;
 const REFRESH_MS = 5000;
@@ -10,6 +10,8 @@ const DASHBOARD_CACHE_KEY = "boardino.dashboardCache";
 const MAX_DASHBOARD_CACHE = 40;
 const OPEN_ARTIFACTS = "boardino.openArtifacts";
 const ARTIFACT_SECTION = "artifact:";
+const RIGHT_CHATS = "boardino.rightChats";
+const CHAT_SURFACES = { dashboard: "boardino.nativeChat", jira: "boardino.jiraChat" };
 const RENDER_TIMEOUT_MS = 60000;
 const pendingChatTerminals = new Map();
 const FALLBACK_AGENT_RUNS = {
@@ -116,6 +118,10 @@ export default class JiraDashboard extends View {
     this.p = props() ?? {};
     this.key = this.p.key;
     this.dashboardSpaceId = spaces().find((item) => item.active)?.id ?? null;
+    if (this.p.chatMenu) {
+      this.agents = (shared("new-menu.agents")?.[spaces().find((space) => space.active)?.machine ?? ""] ?? []);
+      return;
+    }
     this.chatTerminalError = null;
     this.dashboardCache = readDashboardCache();
     const cached = this.dashboardCache.get(this.key) ?? {};
@@ -287,11 +293,12 @@ export default class JiraDashboard extends View {
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(onClick).child(label);
   }
 
-  workspaceTab(t, id, label, active, icon, onClick, onClose) {
+  workspaceTab(t, id, label, active, icon, onClick, onClose, onMenu) {
     return h_flex().id(`boardino-workspace-tab-${id}`).h(31).min_w(0).max_w(280).flex_none().px(10).gap(7).rounded(6)
       .items_center().border_1().border_color(active ? t.input : t.background)
       .bg(active ? t.selected : t.background).text_size(11.5).text_color(active ? t.foreground : t.muted)
       .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(onClick)
+      .when(Boolean(onMenu), (el) => el.on_mouse_down("right", onMenu))
       .child(icon)
       .child(div().min_w(0).truncate().child(label))
       .when(Boolean(onClose), (el) => el.child(div().id(`boardino-workspace-tab-close-${id}`).px(3).rounded(4)
@@ -299,13 +306,34 @@ export default class JiraDashboard extends View {
   }
 
   workspaceTabBar(t, chats, cx) {
-    const tabs = [this.workspaceTab(t, "overview", `${this.key} Dashboard`, this.sectionId === "overview", svg("mods/strip-tabs/square-kanban.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("overview", clickCx))];
-    tabs.push(this.workspaceTab(t, "artifacts", `${this.key} Artifacts`, this.sectionId === "artifacts", svg("mods/workspace-chrome/file-text.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("artifacts", clickCx)));
-    tabs.push(...this.openArtifacts().map(({ id, title }) => this.workspaceTab(t, `artifact-${id}`, title, this.sectionId === ARTIFACT_SECTION + id, svg("mods/workspace-chrome/file-text.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection(ARTIFACT_SECTION + id, clickCx), (_e, clickCx) => this.closeArtifact(id, clickCx))));
-    tabs.push(...chats.map((chat) => {
+    const jira = this.p.jiraRail;
+    const surface = jira ? "jira" : "dashboard";
+    const right = shared(RIGHT_CHATS) ?? {};
+    const tabs = jira
+      ? [this.workspaceTab(t, "jira", "Jira", !this.p.chatId, svg("mods/strip-tabs/square-kanban.svg").size(13).text_color(t.accent),
+        () => {
+          setShared("boardino.jiraChatRequest", null);
+          const current = shared(CHAT_SURFACES.jira);
+          if (current?.tab === this.p.ownerTab) setShared(CHAT_SURFACES.jira, { ...current, visible: false });
+        })]
+      : [this.workspaceTab(t, "overview", `${this.key} Dashboard`, this.sectionId === "overview", svg("mods/strip-tabs/square-kanban.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("overview", clickCx))];
+    if (!jira) {
+      tabs.push(this.workspaceTab(t, "artifacts", `${this.key} Artifacts`, this.sectionId === "artifacts", svg("mods/workspace-chrome/file-text.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("artifacts", clickCx)));
+      tabs.push(...this.openArtifacts().map(({ id, title }) => this.workspaceTab(t, `artifact-${id}`, title, this.sectionId === ARTIFACT_SECTION + id, svg("mods/workspace-chrome/file-text.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection(ARTIFACT_SECTION + id, clickCx), (_e, clickCx) => this.closeArtifact(id, clickCx))));
+    }
+    tabs.push(...chats.filter((chat) => jira ? this.p.ownerTab && right[this.chatId(chat)] : !right[this.chatId(chat)]).map((chat) => {
       const id = this.chatId(chat);
       const program = this.programFor(chat.tab) ?? this.agents.find((agent) => agent.key === chat.agentKey);
-      return this.workspaceTab(t, `chat-${id}`, chat.name, this.sectionId === "chats" && this.selectedChatId === id, this.programIcon(program, 13, t.foreground), (_e, clickCx) => this.selectChat(chat, clickCx));
+      return this.workspaceTab(t, `chat-${id}`, chat.name, this.sectionId === "chats" && this.selectedChatId === id, this.programIcon(program, 13, t.foreground), (_e, clickCx) => this.selectChat(chat, clickCx), null,
+        (event, clickCx) => {
+          clickCx.stop_propagation();
+          const tab = this.activeDashboardTab()?.id;
+          if (!tab) return;
+          openOverlay({ mod: "boardino-dashboard", kind: "popup", width: 190, at: event.position, props: {
+            key: this.key, title: this.p.title ?? this.key, nativeRail: true, ownerTab: tab,
+            chatMenu: { surface, chat: { name: chat.name, agentKey: chat.agentKey, record: chat.record ?? { id } } },
+          } });
+        });
     }));
     return h_flex().h(42).px(8).gap(4).items_center().flex_none().border_b(1).border_color(t.border)
       .overflow_x_scrollbar().mode("always").children(tabs);
@@ -384,8 +412,10 @@ export default class JiraDashboard extends View {
 
   selectChat(chat, cx) {
     if (!chat) return;
-    this.selectedChatId = this.chatId(chat);
-    this.sectionId = "chats";
+    if (!shared(RIGHT_CHATS)?.[this.chatId(chat)]) {
+      this.selectedChatId = this.chatId(chat);
+      this.sectionId = "chats";
+    }
     if (cx) this.showChatTerminal(chat, cx);
     cx?.stop_propagation();
     cx?.notify();
@@ -477,7 +507,7 @@ export default class JiraDashboard extends View {
     return address;
   }
 
-  showChatTerminal(chat, cx) {
+  showChatTerminal(chat, cx, moveTo) {
     if (shared("layout") !== "boardino") {
       this.chatTerminalError = "Switch to the Boardino layout to open this chat.";
       return;
@@ -488,9 +518,45 @@ export default class JiraDashboard extends View {
       return;
     }
     const chatId = this.chatId(chat);
+    const surface = moveTo ?? (shared(RIGHT_CHATS)?.[chatId] ? "jira" : "dashboard");
+    const otherSurface = surface === "jira" ? "dashboard" : "jira";
+    const targetKey = CHAT_SURFACES[surface];
+    const sourceKey = CHAT_SURFACES[otherSurface];
+    const requestKey = surface === "jira" ? "boardino.jiraChatRequest" : "boardino.chatRequest";
+    const open = (address) => {
+      const source = shared(sourceKey);
+      if (moveTo) {
+        const right = { ...shared(RIGHT_CHATS) };
+        if (surface === "jira") right[chatId] = true;
+        else delete right[chatId];
+        setShared(RIGHT_CHATS, right);
+      }
+      if (source?.tab === tab && source.chatId === chatId) {
+        setShared(sourceKey, null);
+        if (surface === "jira") {
+          setShared("boardino.dashboardReturn", { tab, sectionId: "overview", token: Date.now() });
+        }
+      }
+      if (surface === "jira") {
+        const issue = shared("jira.issue");
+        if ((typeof issue === "string" ? issue : issue?.key) !== this.key) {
+          setShared("jira.issue", { key: this.key, title: this.p.title ?? this.key });
+        }
+        run("layout.select", { stack: "panel-body", child: "boardino-issue" });
+        run("layout.show", { id: "panel" });
+      }
+      setShared(targetKey, { tab, key: this.key, title: this.p.title ?? this.key,
+        chatId, address, chatName: chat.name, agentKey: chat.agentKey ?? "" });
+      if (this.p.chatMenu) closeOverlay(this.p.overlay);
+    };
     const token = `${tab}:${chatId}:${Date.now()}`;
-    setShared("boardino.chatRequest", token);
+    setShared(requestKey, token);
     this.chatTerminalError = null;
+    const alreadyOpen = shared(sourceKey);
+    if (moveTo && alreadyOpen?.tab === tab && alreadyOpen.chatId === chatId) {
+      open(alreadyOpen.address);
+      return;
+    }
     const machine = spaces().find((space) => space.active)?.machine ?? "";
     const launchKey = `${machine}:${chatId}`;
     if (!pendingChatTerminals.has(launchKey)) {
@@ -503,17 +569,15 @@ export default class JiraDashboard extends View {
     cx.spawn(async (cx) => {
       try {
         const address = await pending;
-        if (shared("boardino.chatRequest") !== token) return;
-        const current = shared("boardino.nativeChat");
-        if (this.p.nativeRail && current?.tab === tab && current.chatId === chatId && current.address === address) {
+        if (shared(requestKey) !== token) return;
+        const current = shared(targetKey);
+        if (!moveTo && this.p.nativeRail && current?.tab === tab && current.chatId === chatId && current.address === address && current.visible !== false) {
           run("pane.focus", { terminal: address });
           return;
         }
-        setShared("boardino.nativeChat", {
-          tab, key: this.key, title: this.p.title, chatId, address, chatName: chat.name, agentKey: chat.agentKey,
-        });
+        open(address);
       } catch (error) {
-        if (shared("boardino.chatRequest") === token) {
+        if (shared(requestKey) === token) {
           this.chatTerminalError = String(error?.message ?? error);
           if (this.p.nativeRail) notify({ title: "Could not open chat", body: this.chatTerminalError, level: "error" });
         }
@@ -841,10 +905,12 @@ export default class JiraDashboard extends View {
   }
 
   liveChatTerminal(chat, live) {
-    const current = shared("boardino.nativeChat");
-    if (current?.key === this.key && current.chatId === this.chatId(chat)) {
-      const attached = live.find((item) => item.address === current.address);
-      if (attached) return attached;
+    for (const key of Object.values(CHAT_SURFACES)) {
+      const current = shared(key);
+      if (current?.key === this.key && current.chatId === this.chatId(chat)) {
+        const attached = live.find((item) => item.address === current.address);
+        if (attached) return attached;
+      }
     }
     const label = this.chatLabel(chat);
     const resumeId = chat.record?.resumeId;
@@ -952,10 +1018,17 @@ export default class JiraDashboard extends View {
 
   render(cx) {
     const t = theme();
+    if (this.p.chatMenu) {
+      const { chat, surface } = this.p.chatMenu;
+      const to = surface === "jira" ? "dashboard" : "jira";
+      return v_flex().w_full().p(5).bg(t.popover)
+        .child(this.button(t, "move-chat-tab", to === "jira" ? "Move to Jira pane" : "Move to dashboard",
+          (_event, clickCx) => this.showChatTerminal(chat, clickCx, to)));
+    }
     if (this.p.nativeRail) {
       const { activeChats, archivedChats } = this.chats();
       const chats = [...activeChats, ...archivedChats];
-      if (!chats.some((chat) => this.chatId(chat) === this.p.chatId)) {
+      if (this.p.chatId && !chats.some((chat) => this.chatId(chat) === this.p.chatId)) {
         chats.push({ record: { id: this.p.chatId }, name: this.p.chatName || "Agent chat", agentKey: this.p.agentKey });
       }
       return v_flex().size_full().bg(t.background)
