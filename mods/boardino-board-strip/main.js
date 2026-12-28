@@ -3,7 +3,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
-import { closeOverlay, exec, focused, home, layout, openOverlay, props, settings, shared, setShared, run, theme } from "herdr";
+import { closeOverlay, exec, focused, home, layout, openOverlay, panes, props, settings, shared, setShared, run, spaces, theme } from "herdr";
 
 const BIN = () => `${home()}/.claude/herdr/bin/boardino`;
 const POLL_MS = 5 * 60 * 1000;
@@ -468,6 +468,16 @@ export default class JiraBoardStrip extends View {
 
   selectIssue(issue) {
     setShared("jira.issue", { key: issue.key, title: issue.title, url: issue.url });
+    const dashboardPanes = new Set(panes().filter((pane) => pane.mod === "boardino-dashboard").map((pane) => pane.tab));
+    const dashboardName = `${issue.key} Dashboard`;
+    const allSpaces = spaces();
+    const findDashboard = (space) => space?.tabs.find((tab) => tab.name === dashboardName && dashboardPanes.has(tab.id));
+    const dashboard = findDashboard(allSpaces.find((space) => space.active))
+      ?? allSpaces.map(findDashboard).find(Boolean);
+    if (dashboard) {
+      run("tab.select", { id: dashboard.id });
+      return;
+    }
     run("layout.select", { stack: "panel-body", child: "boardino-issue" });
     run("layout.show", { id: "panel" });
   }
