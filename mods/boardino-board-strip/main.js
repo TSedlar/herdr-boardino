@@ -706,10 +706,10 @@ export default class JiraBoardStrip extends View {
         .when(this.drag?.moved && this.dragOver === column.id, (el) => el.border_1().border_color(t.accent))
         .child(h_flex().w_full().h(BOARD_HEADER_H).flex_none().items_center().justify_center()
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none()))
-        .child(v_flex().flex_1().items_center().justify_center()
-          .child(div().font_family("JetBrains Mono").text_size(11.5).line_height("11px").text_color(t.muted).child(label)))
-        .child(h_flex().w_full().h(20).items_center().justify_center()
-          .child(div().text_size(10).text_color(t.dim).child(String(issues.length))));
+        .child(h_flex().w_full().h(12).flex_none().items_center().justify_center()
+          .child(div().text_size(10).line_height("12px").text_color(t.dim).child(String(issues.length))))
+        .child(v_flex().flex_1().min_h(0).items_center().justify_start().overflow_hidden()
+          .child(div().font_family("JetBrains Mono").text_size(11.5).line_height("11px").text_color(t.muted).child(label)));
     }
     return v_flex().id(`jira-column-${column.id}`).w(laneWidth).flex_none().h_full().min_w(0).min_h(0).gap(5)
       .on_mouse_move((event, moveCx) => this.updateDrag(column.id, event, moveCx))
