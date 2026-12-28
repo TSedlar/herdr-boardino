@@ -8,6 +8,9 @@ const BIN = () => `${home()}/.claude/herdr/bin/boardino`;
 const REFRESH_MS = 5000;
 const DASHBOARD_CACHE_KEY = "boardino.dashboardCache";
 const MAX_DASHBOARD_CACHE = 40;
+const OPEN_ARTIFACTS = "boardino.openArtifacts";
+const ARTIFACT_SECTION = "artifact:";
+const RENDER_TIMEOUT_MS = 60000;
 const pendingChatTerminals = new Map();
 const FALLBACK_AGENT_RUNS = {
   claude: ["claude"],
@@ -123,6 +126,11 @@ export default class JiraDashboard extends View {
     this.sectionId = this.p.nativeRail ? "chats" : "overview";
     this.selectedChatId = this.p.chatId ?? null;
     this.selectedArtifactId = null;
+    this.page = null;
+    this.pageError = null;
+    this.pageRequest = null;
+    this.pageLoading = false;
+    this.pageWidth = 0;
     this.localActions = cached.localActions ?? [];
     this.notice = null;
     this.chatRecords = cached.chats ?? [];
@@ -279,18 +287,21 @@ export default class JiraDashboard extends View {
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(onClick).child(label);
   }
 
-  workspaceTab(t, id, label, active, icon, onClick) {
+  workspaceTab(t, id, label, active, icon, onClick, onClose) {
     return h_flex().id(`boardino-workspace-tab-${id}`).h(31).min_w(0).max_w(280).flex_none().px(10).gap(7).rounded(6)
       .items_center().border_1().border_color(active ? t.input : t.background)
       .bg(active ? t.selected : t.background).text_size(11.5).text_color(active ? t.foreground : t.muted)
       .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(onClick)
       .child(icon)
-      .child(div().min_w(0).truncate().child(label));
+      .child(div().min_w(0).truncate().child(label))
+      .when(Boolean(onClose), (el) => el.child(div().id(`boardino-workspace-tab-close-${id}`).px(3).rounded(4)
+        .text_color(t.dim).hover((s) => s.bg(t.raised).text_color(t.foreground)).on_click(onClose).child("×")));
   }
 
   workspaceTabBar(t, chats, cx) {
     const tabs = [this.workspaceTab(t, "overview", `${this.key} Dashboard`, this.sectionId === "overview", svg("mods/strip-tabs/square-kanban.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("overview", clickCx))];
     tabs.push(this.workspaceTab(t, "artifacts", `${this.key} Artifacts`, this.sectionId === "artifacts", svg("mods/workspace-chrome/file-text.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("artifacts", clickCx)));
+    tabs.push(...this.openArtifacts().map(({ id, title }) => this.workspaceTab(t, `artifact-${id}`, title, this.sectionId === ARTIFACT_SECTION + id, svg("mods/workspace-chrome/file-text.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection(ARTIFACT_SECTION + id, clickCx), (_e, clickCx) => this.closeArtifact(id, clickCx))));
     tabs.push(...chats.map((chat) => {
       const id = this.chatId(chat);
       const program = this.programFor(chat.tab) ?? this.agents.find((agent) => agent.key === chat.agentKey);
@@ -620,11 +631,81 @@ export default class JiraDashboard extends View {
     cx?.notify();
   }
 
+  openArtifacts() {
+    return shared(OPEN_ARTIFACTS)?.[this.key] ?? [];
+  }
+
+  setOpenArtifacts(open) {
+    setShared(OPEN_ARTIFACTS, { ...shared(OPEN_ARTIFACTS), [this.key]: open });
+  }
+
   selectArtifact(artifact, cx) {
-    this.selectedArtifactId = artifact?.id ?? null;
-    this.sectionId = "artifacts";
-    cx?.stop_propagation();
-    cx?.notify();
+    cx.stop_propagation();
+    if (artifact.kind === "html") {
+      this.pageRequest = null;
+      const open = this.openArtifacts();
+      if (!open.some(({ id }) => id === artifact.id)) this.setOpenArtifacts([...open, { id: artifact.id, title: artifact.title }]);
+      this.showSection(ARTIFACT_SECTION + artifact.id, cx);
+      return;
+    }
+    this.selectedArtifactId = artifact.id;
+    this.showSection("artifacts", cx);
+  }
+
+  closeArtifact(artifactId, cx) {
+    cx.stop_propagation();
+    this.setOpenArtifacts(this.openArtifacts().filter(({ id }) => id !== artifactId));
+    if (this.sectionId === ARTIFACT_SECTION + artifactId) this.showSection("artifacts", cx);
+  }
+
+  loadPage(artifact, cx) {
+    if (!this.pageWidth || this.pageLoading) return;
+    const request = [artifact.id, artifact.updatedAt, this.pageWidth, settings().dark].join("|");
+    if (request === this.pageRequest) return;
+    this.pageRequest = request;
+    this.pageLoading = true;
+    this.pageError = null;
+    if (this.page?.artifactId !== artifact.id) this.page = null;
+    const args = ["artifact", "render", "--id", artifact.id, "--width", String(this.pageWidth), "--scheme", settings().dark ? "dark" : "light", "--json"];
+    cx.spawn(async (cx) => {
+      try {
+        const result = await exec(BIN(), args, { timeout: RENDER_TIMEOUT_MS });
+        if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
+        this.page = { artifactId: artifact.id, ...JSON.parse(result.stdout) };
+      } catch (e) {
+        this.pageError = String(e?.message ?? e);
+      } finally {
+        this.pageLoading = false;
+      }
+      cx.notify();
+    });
+  }
+
+  artifactPage(t, artifact, cx) {
+    const message = (text) => div().p(24).text_size(12).text_color(t.dim).child(text);
+    if (!artifact) return message(this.artifactLoading ? "Loading artifact…" : "This artifact is no longer linked to this item.");
+    if (artifact.viewable) this.loadPage(artifact, cx);
+    const href = artifact.url ?? artifact.path;
+    const toolbar = h_flex().h(42).px(14).gap(8).items_center().flex_none().border_b(1).border_color(t.border)
+      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(artifact.title))
+      .when(this.pageLoading && Boolean(this.page), (el) => el.child(div().text_size(11).text_color(t.dim).child("Updating…")))
+      .when(Boolean(this.notice), (el) => el.child(div().text_size(11).text_color(t.accent).child(this.notice)))
+      .child(this.button(t, "boardino-page-export", "Export .zip", (_e, clickCx) => this.exportArtifact(artifact, clickCx)))
+      .children(this.localActions.map((action) => this.button(t, `boardino-page-action-${action.id}`, action.label, (_e, clickCx) => this.runLocalAction(action, artifact, clickCx))))
+      .when(Boolean(href), (el) => el.child(this.button(t, "boardino-page-source", "Open in browser", () => exec("open", [href]))));
+    return v_flex().flex_1().min_h(0).child(toolbar).child(this.artifactPageBody(t, artifact, message));
+  }
+
+  artifactPageBody(t, artifact, message) {
+    if (!artifact.viewable) return message("This page has no copy on this machine, so it can't be shown here. Use Open in browser.");
+    if (this.pageError) return message(this.pageError);
+    if (this.page?.artifactId !== artifact.id) return message("Drawing the page…");
+    const { width, height, tiles, links } = this.page;
+    return v_flex().id(`boardino-page-${artifact.id}`).flex_1().min_h(0).overflow_y_scrollbar().mode("always")
+      .child(v_flex().relative().flex_none().w(width).h(height)
+        .children(tiles.map((tile) => image(tile.image).w(width).h(tile.height).flex_none()))
+        .children(links.map((link, index) => div().id(`boardino-page-link-${index}`).absolute().left(link.x).top(link.y).w(link.w).h(link.h)
+          .cursor_pointer().tooltip(link.url).on_click(() => exec("open", [link.url])))));
   }
 
   exportArtifact(artifact, cx) {
@@ -735,9 +816,8 @@ export default class JiraDashboard extends View {
       const row = cells => h_flex().h(28).flex_none().children(cells.map((cell, index) => div().w(150).flex_none().h_full().px(8).flex().items_center().border_1().border_color(t.border).bg(t.raised).text_size(11.5).text_color(t.foreground).child(cell || columns[index] || "")));
       return v_flex().overflow_x_scrollbar().mode("always").children([row(columns), ...rows.map(row)]);
     }
-    const text = artifact.kind === "html" ? content.html : content.markdown;
     return v_flex().max_h(430).overflow_y_scrollbar().mode("always").p(16).rounded(8).border_1().border_color(t.border).bg(t.raised)
-      .child(div().text_size(12.5).text_color(t.foreground).child(text || "This artifact is ready for content from any agent."));
+      .child(div().text_size(12.5).text_color(t.foreground).child(content.markdown || "This artifact is ready for content from any agent."));
   }
 
   artifactDetail(t, artifact, cx) {
@@ -886,12 +966,23 @@ export default class JiraDashboard extends View {
       this.returnToken = returning.token;
       this.sectionId = returning.sectionId;
     }
+    const chatLists = this.chats();
+    if (this.sectionId.startsWith(ARTIFACT_SECTION)) {
+      const artifact = this.artifacts.find(({ id }) => ARTIFACT_SECTION + id === this.sectionId);
+      return v_flex().id("boardino-dashboard").size_full().min_h(0).bg(t.background)
+        .on_size_change((size, sizeCx) => {
+          this.pageWidth = Math.floor(size.width / settings().zoom);
+          sizeCx.notify();
+        })
+        .child(this.workspaceTabBar(t, [...chatLists.activeChats, ...chatLists.archivedChats], cx))
+        .child(this.artifactPage(t, artifact, cx));
+    }
     const d = this.data;
     const fields = d?.fields ?? {};
     const title = fields.summary ?? this.p.title ?? this.key ?? "Jira item";
     const statusName = fields.status?.name ?? "Unknown";
     const assigneeName = fields.assignee?.displayName ?? "Unassigned";
-    const { activeChats, archivedChats } = this.chats();
+    const { activeChats, archivedChats } = chatLists;
     const header = h_flex().h(48).px(18).gap(10).items_center().flex_none().border_b(1).border_color(t.border)
       .child(svg("mods/strip-tabs/square-kanban.svg").size(15).text_color(t.accent))
       .child(v_flex().flex_1().min_w(0)

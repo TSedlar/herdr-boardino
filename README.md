@@ -24,7 +24,11 @@ item is opened.
 The dashboard tab is opened from an item’s details pane. It is designed to grow
 with linked Herdr agent chats and Boardino artifacts. The dashboard owns an
 internal Overview / Chats / Artifacts tab row; artifact previews stay inside
-that dashboard pane. Artifacts are intentionally stored locally by Boardino
+that dashboard pane. Artifacts that a linked Claude or Codex chat publishes
+(claude.ai, an example artifact service) are listed without being registered. An HTML
+artifact opens in its own closable tab: Herdr has no web view, so headless
+Chrome or Chromium draws the page and the tab shows it, with working links.
+One with no HTML on this machine offers Open in browser instead. Artifacts are intentionally stored locally by Boardino
 rather than as Jira attachments:
 
 Chat records retain the native agent session ID when Boardino can find it. Closing

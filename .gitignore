@@ -1,4 +1,6 @@
 artifacts.json
+discovered.json
+pages/
 chats.json
 exports/
 local.json

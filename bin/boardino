@@ -14,6 +14,9 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from boardino_discovery import HTML_SUFFIXES, Discovery
+from boardino_render import render
+
 CONFIG = Path(os.environ.get("HERDR_JIRA_BOARDS", Path.home() / ".claude/herdr/jira-boards.json"))
 ARTIFACTS = Path(os.environ.get("BOARDINO_ARTIFACTS", Path.home() / ".claude/herdr/boardino/artifacts.json"))
 LOCAL_CONFIG = Path(os.environ.get("BOARDINO_LOCAL_CONFIG", Path.home() / ".claude/herdr/boardino/local.json"))
@@ -206,8 +209,38 @@ def write_artifacts(artifacts):
         raise RuntimeError(f"cannot write {ARTIFACTS}: {exc}") from exc
 
 
+def linked_artifacts(key=None):
+    """Registered artifacts, plus the ones the items' chats published; an artifact in both is listed once."""
+    published = Discovery(ARTIFACTS.parent).for_chats([c for c in read_chats() if not key or c.get("key") == key])
+    artifacts = []
+    for artifact in read_artifacts():
+        if key and artifact.get("key") != key:
+            continue
+        found = published.pop(artifact.get("url"), {})
+        artifacts.append({**artifact, **{field: found[field] for field in ("page", "updatedAt") if field in found}})
+    return artifacts + list(published.values())
+
+
+def artifact_html(artifact):
+    source = artifact.get("page") or artifact.get("path")
+    if source and source.endswith(HTML_SUFFIXES) and Path(source).is_file():
+        return Path(source).read_text()
+    return artifact["content"].get("html")
+
+
 def artifact_list(key):
-    return {"key": key or None, "artifacts": [a for a in read_artifacts() if not key or a.get("key") == key]}
+    artifacts = linked_artifacts(key)
+    for artifact in artifacts:
+        artifact["viewable"] = artifact["kind"] == "html" and bool(artifact_html(artifact))
+    return {"key": key or None, "artifacts": artifacts}
+
+
+def artifact_render(artifact_id, width, scheme):
+    artifact = artifact_get(artifact_id)
+    html = artifact_html(artifact)
+    if not html:
+        raise RuntimeError(f"artifact {artifact_id!r} has no HTML on this machine")
+    return render(artifact["id"], html, width, scheme)
 
 
 def artifact_create(key, kind, title, url=None, path=None, agent=None):
@@ -244,7 +277,7 @@ def artifact_create(key, kind, title, url=None, path=None, agent=None):
 def artifact_get(artifact_id):
     if not artifact_id:
         raise RuntimeError("artifact get requires --id")
-    artifact = next((a for a in read_artifacts() if a.get("id") == artifact_id), None)
+    artifact = next((a for a in linked_artifacts() if a.get("id") == artifact_id), None)
     if not artifact:
         raise RuntimeError(f"artifact {artifact_id!r} was not found")
     return artifact
@@ -280,6 +313,8 @@ def artifact_export(artifact_id, output=None):
         source = artifact.get("path")
         if source and Path(source).is_file():
             bundle.write(source, f"assets/{Path(source).name}")
+        if artifact.get("page"):
+            bundle.write(artifact["page"], "index.html")
     return {"id": artifact_id, "path": str(destination)}
 
 
@@ -444,7 +479,7 @@ def artifact_delete(artifact_id):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("boards", "sync", "hydrate", "view", "transition", "comment", "artifact", "chat", "local"))
-    parser.add_argument("artifact_action", nargs="?", choices=("list", "get", "create", "update", "export", "delete", "discover"))
+    parser.add_argument("artifact_action", nargs="?", choices=("list", "get", "create", "update", "export", "delete", "discover", "render"))
     parser.add_argument("--board")
     parser.add_argument("--key")
     parser.add_argument("--status")
@@ -462,6 +497,8 @@ def main():
     parser.add_argument("--state")
     parser.add_argument("--resume-id")
     parser.add_argument("--after-ms", type=int)
+    parser.add_argument("--width", type=int, default=1100)
+    parser.add_argument("--scheme", choices=("light", "dark"), default="dark")
     parser.add_argument("--keys")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
@@ -501,8 +538,10 @@ def main():
                 result = artifact_export(args.id, args.output)
             elif args.artifact_action == "delete":
                 result = artifact_delete(args.id)
+            elif args.artifact_action == "render":
+                result = artifact_render(args.id, args.width, args.scheme)
             else:
-                raise RuntimeError("artifact requires list, get, create, update, export, or delete")
+                raise RuntimeError("artifact requires list, get, create, update, export, delete, or render")
             print(json.dumps(result))
         except (RuntimeError, OSError) as exc:
             fail(str(exc))

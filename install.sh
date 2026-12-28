@@ -10,7 +10,7 @@ cp "$PACKAGE_DIR/layouts/boardino.json" "$APP_CONFIG/layouts/boardino.json"
 cp -R "$PACKAGE_DIR/mods/boardino-board-strip" "$APP_CONFIG/mods/"
 cp -R "$PACKAGE_DIR/mods/boardino-issue-pane" "$APP_CONFIG/mods/"
 cp -R "$PACKAGE_DIR/mods/boardino-dashboard" "$APP_CONFIG/mods/"
-cp "$PACKAGE_DIR/bin/boardino" "$HERDR_CONFIG/bin/boardino"
+cp "$PACKAGE_DIR"/bin/boardino "$PACKAGE_DIR"/bin/boardino_*.py "$HERDR_CONFIG/bin/"
 cp "$PACKAGE_DIR/config/jira-boards.json" "$HERDR_CONFIG/jira-boards.json"
 
 echo "Installed boardino into $APP_CONFIG"
