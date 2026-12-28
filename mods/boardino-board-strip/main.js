@@ -13,7 +13,7 @@ const CARD_H = 66;
 const LANE_W = 320;
 const LANE_GAP = 8;
 const BOARD_HEADER_H = 20;
-const LANE_LABEL_COLORS = {
+const LABEL_COLORS = {
   dark: ["#8AC7F5", "#91D6A0", "#C4A7F5", "#69D1C7", "#A4B0FA", "#86C995", "#D1A1DF", "#7DD6ED"],
   light: ["#145F8E", "#287340", "#6842A1", "#126F66", "#414DA3", "#346D5D", "#783B85", "#086787"],
 };
@@ -558,7 +558,7 @@ export default class JiraBoardStrip extends View {
     return value.replace(/[^a-z0-9]/gi, "").slice(0, 2).toUpperCase() || "?";
   }
 
-  boardButton(t, board, cx) {
+  boardButton(t, board, cx, labelColor) {
     const active = board.id === this.selectedId;
     const syncing = this.refreshingBoards.has(board.id);
     const menu = (_event, cx) => {
@@ -572,7 +572,7 @@ export default class JiraBoardStrip extends View {
         .cursor_pointer().tooltip(`${board.name} · ${board.project ?? ""}`)
         .on_mouse_down("right", menu)
         .on_click(() => this.select(board, cx))
-        .child(div().font_family("JetBrains Mono").font_semibold().text_size(10).child(this.boardCode(board)));
+        .child(div().font_family("JetBrains Mono").font_semibold().text_size(10).text_color(labelColor).child(this.boardCode(board)));
     }
     return h_flex().id(`jira-board-${board.id}`).h(32).px(8).gap(7).items_center().rounded(6)
       .bg(active ? t.selected : t.chrome).text_color(active ? t.foreground : t.muted)
@@ -580,7 +580,7 @@ export default class JiraBoardStrip extends View {
       .on_mouse_down("right", menu)
       .cursor_pointer().on_click(() => this.select(board, cx))
       .child(svg("mods/strip-tabs/square-kanban.svg").size(13))
-      .child(div().flex_1().min_w(0).truncate().text_size(10.5).child(board.name))
+      .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(labelColor).child(board.name))
       .child(div().text_size(9).text_color(t.dim).child(board.kind === "local" ? "LOCAL" : board.project ?? ""))
       .when(board.kind !== "local", (el) => el.child(h_flex().id(`jira-board-sync-${board.id}`).size(20).flex_none().items_center().justify_center().rounded(4)
         .hover((s) => s.bg(t.hover)).cursor_pointer().tooltip(syncing ? `Syncing ${board.name}…` : `Sync ${board.name}`)
@@ -617,7 +617,8 @@ export default class JiraBoardStrip extends View {
         .when(!compact, (el) => el.child(label)));
   }
 
-  boardsView(t, status, cx) {
+  boardsView(t, status, cx, labelColors) {
+    const buttons = this.boards.map((board, index) => this.boardButton(t, board, cx, labelColors[index % labelColors.length]));
     if (this.boardsCollapsed) {
       return v_flex().id("jira-boards").w(34).h_full().flex_none().min_h(0).gap(5)
         .items_center().justify_start().overflow_y_scrollbar()
@@ -625,13 +626,13 @@ export default class JiraBoardStrip extends View {
           .hover((s) => s.bg(t.hover)).cursor_pointer().tooltip("Expand boards")
           .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.toggleBoards(clickCx); })
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11)))
-        .children(this.boards.map((board) => this.boardButton(t, board, cx)))
+        .children(buttons)
         .child(this.createBoardButton(t, true))
         .child(this.syncBoardsButton(t, true));
     }
     return v_flex().id("jira-boards").w(LEFT_W).h_full().flex_none().min_h(0).gap(5).justify_start()
       .child(h_flex().h(BOARD_HEADER_H).flex_none().px(3).items_center().gap(5)
-        .child(div().text_size(10.5).font_medium().text_color(t.muted).child("BOARDS"))
+        .child(div().text_size(10.5).font_bold().text_color(t.foreground).child("BOARDS"))
         .child(div().flex_1())
         .child(div().text_size(10).text_color(this.error ? t.blocked : t.dim).child(status))
         .child(h_flex().id("jira-boards-collapse").size(BOARD_HEADER_H).items_center().justify_center().cursor_pointer()
@@ -639,7 +640,7 @@ export default class JiraBoardStrip extends View {
           .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.toggleBoards(clickCx); })
           .child(svg("mods/workspace-chrome/chevron-left.svg").size(11))))
       .child(v_flex().w_full().min_h(0).flex_1().gap(5).overflow_y_scrollbar()
-        .children(this.boards.map((board) => this.boardButton(t, board, cx)))
+        .children(buttons)
         .child(this.createBoardButton(t, false))
         .child(div().px(4).pt(4).text_size(10).text_color(this.error ? t.blocked : t.dim).child(this.error ?? "Click a lane header to collapse it · drag cards to move them")))
       .child(this.syncBoardsButton(t, false));
@@ -740,7 +741,7 @@ export default class JiraBoardStrip extends View {
   render(cx) {
     const t = theme();
     if (this.overlay) return this.renderBoardAction(t);
-    const labelColors = settings().dark === false ? LANE_LABEL_COLORS.light : LANE_LABEL_COLORS.dark;
+    const labelColors = settings().dark === false ? LABEL_COLORS.light : LABEL_COLORS.dark;
     const boardName = this.data?.board?.name ?? shared("jira.board.name") ?? "Standup";
     const columns = this.data?.columns ?? [];
     const collapsedCount = columns.filter((column) => this.collapsed[column.id]).length;
@@ -770,7 +771,7 @@ export default class JiraBoardStrip extends View {
         if (!this.drag.moved && Math.hypot(dx, dy) >= 5) { this.drag.moved = true; moveCx.notify(); }
       })
       .on_window_mouse_up("left", (_event, upCx) => this.finishDrag(upCx))
-      .child(this.boardsView(t, status, cx))
+      .child(this.boardsView(t, status, cx, labelColors))
       .child(h_flex().id("jira-lanes").h_full().flex_1().min_w(0).min_h(0).gap(LANE_GAP).overflow_x_scrollbar()
         .scroll_size(Math.max(1, contentWidth), 1)
         .when(overflowing, (el) => el.mode("always"))
