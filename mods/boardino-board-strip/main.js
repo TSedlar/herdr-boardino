@@ -12,6 +12,7 @@ const LEFT_W = 190;
 const CARD_H = 66;
 const LANE_W = 320;
 const LANE_GAP = 8;
+const BOARD_HEADER_H = 20;
 const CHAT_STACK = "boardino-native-chat";
 const LOCAL_BOARDS = "boardino.localBoards";
 const LOCAL_LANES = [
@@ -616,7 +617,7 @@ export default class JiraBoardStrip extends View {
     if (this.boardsCollapsed) {
       return v_flex().id("jira-boards").w(34).h_full().flex_none().min_h(0).gap(5)
         .items_center().justify_start().overflow_y_scrollbar()
-        .child(h_flex().id("jira-boards-expand").size(30).flex_none().items_center().justify_center().rounded(6).bg(t.chrome)
+        .child(h_flex().id("jira-boards-expand").w(30).h(BOARD_HEADER_H).flex_none().items_center().justify_center().rounded(6).bg(t.chrome)
           .hover((s) => s.bg(t.hover)).cursor_pointer().tooltip("Expand boards")
           .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.toggleBoards(clickCx); })
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11)))
@@ -625,11 +626,11 @@ export default class JiraBoardStrip extends View {
         .child(this.syncBoardsButton(t, true));
     }
     return v_flex().id("jira-boards").w(LEFT_W).flex_none().min_h(0).gap(5)
-      .child(h_flex().h(20).px(3).items_center().gap(5)
+      .child(h_flex().h(BOARD_HEADER_H).flex_none().px(3).items_center().gap(5)
         .child(div().text_size(10.5).font_medium().text_color(t.muted).child("BOARDS"))
         .child(div().flex_1())
         .child(div().text_size(10).text_color(this.error ? t.blocked : t.dim).child(status))
-        .child(h_flex().id("jira-boards-collapse").size(20).items_center().justify_center().cursor_pointer()
+        .child(h_flex().id("jira-boards-collapse").size(BOARD_HEADER_H).items_center().justify_center().cursor_pointer()
           .hover((s) => s.bg(t.hover)).tooltip("Collapse boards")
           .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.toggleBoards(clickCx); })
           .child(svg("mods/workspace-chrome/chevron-left.svg").size(11))))
@@ -703,7 +704,7 @@ export default class JiraBoardStrip extends View {
         .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.toggleColumn(column.id, clickCx); })
         .on_mouse_move((event, moveCx) => this.updateDrag(column.id, event, moveCx))
         .when(this.drag?.moved && this.dragOver === column.id, (el) => el.border_1().border_color(t.accent))
-        .child(h_flex().w_full().h(20).items_center().justify_center()
+        .child(h_flex().w_full().h(BOARD_HEADER_H).flex_none().items_center().justify_center()
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none()))
         .child(v_flex().flex_1().items_center().justify_center()
           .child(div().font_family("JetBrains Mono").text_size(11.5).line_height("11px").text_color(t.muted).child(label)))
@@ -713,7 +714,7 @@ export default class JiraBoardStrip extends View {
     return v_flex().id(`jira-column-${column.id}`).w(laneWidth).flex_none().h_full().min_w(0).min_h(0).gap(5)
       .on_mouse_move((event, moveCx) => this.updateDrag(column.id, event, moveCx))
       .when(this.drag?.moved && this.dragOver === column.id, (el) => el.border_1().border_color(t.accent))
-      .child(h_flex().id(`jira-column-header-${column.id}`).w_full().h(20).px(3).items_center().gap(5).cursor_pointer()
+      .child(h_flex().id(`jira-column-header-${column.id}`).w_full().h(BOARD_HEADER_H).flex_none().px(3).items_center().gap(5).cursor_pointer()
         .tooltip(`Collapse ${column.name}`)
         .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.toggleColumn(column.id, clickCx); })
         .child(svg("mods/workspace-chrome/chevron-left.svg").size(11).flex_none())
