@@ -585,7 +585,7 @@ export default class JiraBoardStrip extends View {
   }
 
   createBoardButton(t, compact) {
-    return h_flex().id("boardino-create-board").h(30).w(compact ? 30 : LEFT_W).flex_none()
+    return h_flex().id("boardino-create-board").h(compact ? BOARD_HEADER_H : 30).w(compact ? 30 : LEFT_W).flex_none()
       .when(compact, (el) => el.justify_center()).when(!compact, (el) => el.px(8))
       .items_center().rounded(6).bg(t.chrome).text_color(t.muted).text_size(11).cursor_pointer()
       .hover((el) => el.bg(t.hover).text_color(t.foreground)).tooltip("Create Board")
@@ -604,7 +604,7 @@ export default class JiraBoardStrip extends View {
     return v_flex().w(compact ? 30 : LEFT_W).flex_none().gap(3)
       .when(!compact && Boolean(summary), (el) => el.child(div().px(4).text_size(10)
         .text_color(batch.failed ? t.blocked : t.dim).tooltip(tooltip).child(summary)))
-      .child(h_flex().id("boardino-sync-boards").h(30).w_full().px(compact ? 0 : 8).gap(6)
+      .child(h_flex().id("boardino-sync-boards").h(compact ? BOARD_HEADER_H : 30).w_full().px(compact ? 0 : 8).gap(6)
         .items_center().when(compact, (el) => el.justify_center()).rounded(6).bg(t.chrome)
         .text_color(enabled ? t.foreground : t.dim).text_size(11).tooltip(tooltip)
         .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
