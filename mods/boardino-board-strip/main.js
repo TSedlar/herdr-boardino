@@ -625,7 +625,7 @@ export default class JiraBoardStrip extends View {
         .child(this.createBoardButton(t, true))
         .child(this.syncBoardsButton(t, true));
     }
-    return v_flex().id("jira-boards").w(LEFT_W).flex_none().min_h(0).gap(5)
+    return v_flex().id("jira-boards").w(LEFT_W).h_full().flex_none().min_h(0).gap(5).justify_start()
       .child(h_flex().h(BOARD_HEADER_H).flex_none().px(3).items_center().gap(5)
         .child(div().text_size(10.5).font_medium().text_color(t.muted).child("BOARDS"))
         .child(div().flex_1())
