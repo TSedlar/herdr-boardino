@@ -584,7 +584,8 @@ export default class JiraBoardStrip extends View {
   }
 
   createBoardButton(t, compact) {
-    return h_flex().id("boardino-create-board").h(30).w(compact ? 30 : LEFT_W).px(8).gap(6)
+    return h_flex().id("boardino-create-board").h(30).w(compact ? 30 : LEFT_W).flex_none()
+      .when(compact, (el) => el.justify_center()).when(!compact, (el) => el.px(8))
       .items_center().rounded(6).bg(t.chrome).text_color(t.muted).text_size(11).cursor_pointer()
       .hover((el) => el.bg(t.hover).text_color(t.foreground)).tooltip("Create Board")
       .on_click(() => this.openBoardAction("create-board")).child(compact ? "+" : "+ Create Board");
@@ -599,7 +600,7 @@ export default class JiraBoardStrip extends View {
       : null;
     const tooltip = [label, "Pull the latest data for all Jira boards in this picker.", summary, ...(batch?.failures ?? [])]
       .filter(Boolean).join("\n");
-    return v_flex().w_full().flex_none().gap(3)
+    return v_flex().w(compact ? 30 : LEFT_W).flex_none().gap(3)
       .when(!compact && Boolean(summary), (el) => el.child(div().px(4).text_size(10)
         .text_color(batch.failed ? t.blocked : t.dim).tooltip(tooltip).child(summary)))
       .child(h_flex().id("boardino-sync-boards").h(30).w_full().px(compact ? 0 : 8).gap(6)
@@ -613,14 +614,14 @@ export default class JiraBoardStrip extends View {
 
   boardsView(t, status, cx) {
     if (this.boardsCollapsed) {
-      return v_flex().id("jira-boards").w(34).flex_none().min_h(0).gap(5).items_center()
-        .child(h_flex().id("jira-boards-expand").size(30).items_center().justify_center().rounded(6).bg(t.chrome)
+      return v_flex().id("jira-boards").w(34).h_full().flex_none().min_h(0).gap(5)
+        .items_center().justify_start().overflow_y_scrollbar()
+        .child(h_flex().id("jira-boards-expand").size(30).flex_none().items_center().justify_center().rounded(6).bg(t.chrome)
           .hover((s) => s.bg(t.hover)).cursor_pointer().tooltip("Expand boards")
           .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.toggleBoards(clickCx); })
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11)))
-        .child(v_flex().w_full().min_h(0).flex_1().gap(5).items_center().overflow_y_scrollbar()
-          .children(this.boards.map((board) => this.boardButton(t, board, cx)))
-          .child(this.createBoardButton(t, true)))
+        .children(this.boards.map((board) => this.boardButton(t, board, cx)))
+        .child(this.createBoardButton(t, true))
         .child(this.syncBoardsButton(t, true));
     }
     return v_flex().id("jira-boards").w(LEFT_W).flex_none().min_h(0).gap(5)
