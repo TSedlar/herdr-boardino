@@ -125,7 +125,8 @@ export default class JiraBoardStrip extends View {
       this.boardCache = new Map(Object.entries(saved).filter(([, entry]) => entry?.version === CACHE_VERSION && entry?.data));
     } catch { this.boardCache = new Map(); }
     this.hydrating = new Set();
-    this.refreshingBoards = new Set();
+    this.refreshingBoards = new Map();
+    this.boardSyncBatch = null;
     this.loading = false;
     this.lanesWidth = 0;
     this.error = null;
@@ -302,16 +303,7 @@ export default class JiraBoardStrip extends View {
           cx.notify();
           return;
         }
-        const result = await exec(BIN(), ["sync", "--board", boardId, "--json"], { timeout: 120000 });
-        if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
-        const data = JSON.parse(result.stdout);
-        this.boardCache.set(boardId, { version: CACHE_VERSION, data, fetchedAt: Date.now() });
-        this.saveBoardCache();
-        if (this.selectedId === boardId) {
-          this.applyData(data, boardId);
-          this.error = null;
-        }
-        this.hydrateParents(boardId, data, cx);
+        await this.pullBoard(board, cx);
       } catch (e) {
         if (this.selectedId === requestedId && this.data?.board?.kind !== "local") {
           this.error = String(e?.message ?? e) || "Jira sync failed";
@@ -328,12 +320,11 @@ export default class JiraBoardStrip extends View {
     try { localStorage.setItem("jira.boardCache", JSON.stringify(Object.fromEntries(this.boardCache))); } catch {}
   }
 
-  syncBoard(board, cx) {
-    if (!board?.id || this.refreshingBoards.has(board.id)) return;
-    this.refreshingBoards.add(board.id);
+  pullBoard(board, cx) {
+    const pending = this.refreshingBoards.get(board.id);
+    if (pending) return pending;
     if (this.selectedId === board.id) this.error = null;
-    cx.notify();
-    cx.spawn(async (cx) => {
+    const pull = (async () => {
       try {
         const result = await exec(BIN(), ["sync", "--board", board.id, "--json"], { timeout: 120000 });
         if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
@@ -347,10 +338,45 @@ export default class JiraBoardStrip extends View {
         this.hydrateParents(board.id, data, cx);
       } catch (e) {
         if (this.selectedId === board.id) this.error = `Jira sync failed: ${String(e?.message ?? e)}`;
+        throw e;
       } finally {
         this.refreshingBoards.delete(board.id);
         cx.notify();
       }
+    })();
+    this.refreshingBoards.set(board.id, pull);
+    cx.notify();
+    return pull;
+  }
+
+  syncBoard(board, cx) {
+    if (!board?.id || board.kind === "local") return;
+    cx.spawn(async (cx) => {
+      try { await this.pullBoard(board, cx); } catch { /* The selected board shows its error. */ }
+    });
+  }
+
+  syncBoards(cx) {
+    if (this.boardSyncBatch?.running) return;
+    const boards = this.boards.filter((board) => board.kind !== "local");
+    if (!boards.length) return;
+    this.boardSyncBatch = { running: true, total: boards.length, completed: 0, failed: 0, failures: [] };
+    const batch = this.boardSyncBatch;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      await Promise.all(boards.map(async (board) => {
+        try {
+          await this.pullBoard(board, cx);
+        } catch (e) {
+          batch.failed++;
+          batch.failures.push(`${board.name}: ${String(e?.message ?? e)}`);
+        } finally {
+          batch.completed++;
+          cx.notify();
+        }
+      }));
+      batch.running = false;
+      cx.notify();
     });
   }
 
@@ -564,17 +590,40 @@ export default class JiraBoardStrip extends View {
       .on_click(() => this.openBoardAction("create-board")).child(compact ? "+" : "+ Create Board");
   }
 
+  syncBoardsButton(t, compact) {
+    const batch = this.boardSyncBatch;
+    const enabled = !batch?.running && this.boards.some((board) => board.kind !== "local");
+    const label = batch?.running ? `Syncing ${batch.completed}/${batch.total}…` : "Sync Boards";
+    const summary = batch && !batch.running
+      ? batch.failed ? `${batch.total - batch.failed}/${batch.total} boards synced` : `${batch.total} boards synced`
+      : null;
+    const tooltip = [label, "Pull the latest data for all Jira boards in this picker.", summary, ...(batch?.failures ?? [])]
+      .filter(Boolean).join("\n");
+    return v_flex().w_full().flex_none().gap(3)
+      .when(!compact && Boolean(summary), (el) => el.child(div().px(4).text_size(10)
+        .text_color(batch.failed ? t.blocked : t.dim).tooltip(tooltip).child(summary)))
+      .child(h_flex().id("boardino-sync-boards").h(30).w_full().px(compact ? 0 : 8).gap(6)
+        .items_center().when(compact, (el) => el.justify_center()).rounded(6).bg(t.chrome)
+        .text_color(enabled ? t.foreground : t.dim).text_size(11).tooltip(tooltip)
+        .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+        .on_click((_event, cx) => this.syncBoards(cx))
+        .child(div().font_family("JetBrains Mono").text_size(13).child(batch?.running ? "…" : "↻"))
+        .when(!compact, (el) => el.child(label)));
+  }
+
   boardsView(t, status, cx) {
     if (this.boardsCollapsed) {
-      return v_flex().id("jira-boards").w(34).flex_none().min_h(0).gap(5).items_center().overflow_y_scrollbar()
+      return v_flex().id("jira-boards").w(34).flex_none().min_h(0).gap(5).items_center()
         .child(h_flex().id("jira-boards-expand").size(30).items_center().justify_center().rounded(6).bg(t.chrome)
           .hover((s) => s.bg(t.hover)).cursor_pointer().tooltip("Expand boards")
           .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.toggleBoards(clickCx); })
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11)))
-        .children(this.boards.map((board) => this.boardButton(t, board, cx)))
-        .child(this.createBoardButton(t, true));
+        .child(v_flex().w_full().min_h(0).flex_1().gap(5).items_center().overflow_y_scrollbar()
+          .children(this.boards.map((board) => this.boardButton(t, board, cx)))
+          .child(this.createBoardButton(t, true)))
+        .child(this.syncBoardsButton(t, true));
     }
-    return v_flex().id("jira-boards").w(LEFT_W).flex_none().min_h(0).gap(5).overflow_y_scrollbar()
+    return v_flex().id("jira-boards").w(LEFT_W).flex_none().min_h(0).gap(5)
       .child(h_flex().h(20).px(3).items_center().gap(5)
         .child(div().text_size(10.5).font_medium().text_color(t.muted).child("BOARDS"))
         .child(div().flex_1())
@@ -583,9 +632,11 @@ export default class JiraBoardStrip extends View {
           .hover((s) => s.bg(t.hover)).tooltip("Collapse boards")
           .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.toggleBoards(clickCx); })
           .child(svg("mods/workspace-chrome/chevron-left.svg").size(11))))
-      .children(this.boards.map((board) => this.boardButton(t, board, cx)))
-      .child(this.createBoardButton(t, false))
-      .child(div().px(4).pt(4).text_size(10).text_color(this.error ? t.blocked : t.dim).child(this.error ?? "Click a lane header to collapse it · drag cards to move them"));
+      .child(v_flex().w_full().min_h(0).flex_1().gap(5).overflow_y_scrollbar()
+        .children(this.boards.map((board) => this.boardButton(t, board, cx)))
+        .child(this.createBoardButton(t, false))
+        .child(div().px(4).pt(4).text_size(10).text_color(this.error ? t.blocked : t.dim).child(this.error ?? "Click a lane header to collapse it · drag cards to move them")))
+      .child(this.syncBoardsButton(t, false));
   }
 
   groupedIssues(column) {
