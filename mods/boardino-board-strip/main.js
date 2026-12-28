@@ -3,7 +3,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
-import { closeOverlay, exec, focused, home, layout, openOverlay, props, shared, setShared, run, theme } from "herdr";
+import { closeOverlay, exec, focused, home, layout, openOverlay, props, settings, shared, setShared, run, theme } from "herdr";
 
 const BIN = () => `${home()}/.claude/herdr/bin/boardino`;
 const POLL_MS = 5 * 60 * 1000;
@@ -13,6 +13,10 @@ const CARD_H = 66;
 const LANE_W = 320;
 const LANE_GAP = 8;
 const BOARD_HEADER_H = 20;
+const LANE_LABEL_COLORS = {
+  dark: ["#8AC7F5", "#91D6A0", "#C4A7F5", "#69D1C7", "#A4B0FA", "#86C995", "#D1A1DF", "#7DD6ED"],
+  light: ["#145F8E", "#287340", "#6842A1", "#126F66", "#414DA3", "#346D5D", "#783B85", "#086787"],
+};
 const CHAT_STACK = "boardino-native-chat";
 const LOCAL_BOARDS = "boardino.localBoards";
 const LOCAL_LANES = [
@@ -694,7 +698,7 @@ export default class JiraBoardStrip extends View {
       .children(group.children.map((issue) => this.issueCard(t, issue, columnId, true)));
   }
 
-  columnView(t, column, cx, laneWidth) {
+  columnView(t, column, cx, laneWidth, labelColor) {
     const issues = column.issues ?? [];
     const groups = this.groupedIssues(column);
     if (this.collapsed[column.id]) {
@@ -709,7 +713,7 @@ export default class JiraBoardStrip extends View {
         .child(h_flex().w_full().h(12).flex_none().items_center().justify_center()
           .child(div().text_size(10).line_height("12px").text_color(t.dim).child(String(issues.length))))
         .child(v_flex().flex_1().min_h(0).pt(8).items_center().justify_start().overflow_hidden()
-          .child(div().font_family("JetBrains Mono").text_size(11.5).line_height("11px").text_color(t.muted).child(label)));
+          .child(div().font_family("JetBrains Mono").text_size(11.5).line_height("11px").text_color(labelColor).child(label)));
     }
     return v_flex().id(`jira-column-${column.id}`).w(laneWidth).flex_none().h_full().min_w(0).min_h(0).gap(5)
       .on_mouse_move((event, moveCx) => this.updateDrag(column.id, event, moveCx))
@@ -718,7 +722,7 @@ export default class JiraBoardStrip extends View {
         .tooltip(`Collapse ${column.name}`)
         .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.toggleColumn(column.id, clickCx); })
         .child(svg("mods/workspace-chrome/chevron-left.svg").size(11).flex_none())
-        .child(div().text_size(10.5).font_medium().text_color(t.muted).child(column.name))
+        .child(div().text_size(10.5).font_medium().text_color(labelColor).child(column.name))
         .child(div().text_size(10).text_color(t.dim).child(String(issues.length)))
         .when(this.data?.board?.kind === "local", (el) => el.child(div().flex_1()).child(
           h_flex().id(`boardino-add-card-${column.id}`).h(20).px(6).rounded(4).items_center().text_size(10)
@@ -736,6 +740,7 @@ export default class JiraBoardStrip extends View {
   render(cx) {
     const t = theme();
     if (this.overlay) return this.renderBoardAction(t);
+    const labelColors = settings().dark === false ? LANE_LABEL_COLORS.light : LANE_LABEL_COLORS.dark;
     const boardName = this.data?.board?.name ?? shared("jira.board.name") ?? "Standup";
     const columns = this.data?.columns ?? [];
     const collapsedCount = columns.filter((column) => this.collapsed[column.id]).length;
@@ -776,6 +781,6 @@ export default class JiraBoardStrip extends View {
           }
         })
         .when(!columns.length, (el) => el.child(v_flex().flex_1().items_center().justify_center().text_size(11).text_color(t.dim).child(this.loading ? "Loading Jira…" : this.error ?? "No issues")))
-        .children(columns.map((column) => this.columnView(t, column, cx, laneWidth))));
+        .children(columns.map((column, index) => this.columnView(t, column, cx, laneWidth, labelColors[index % labelColors.length]))));
   }
 }
