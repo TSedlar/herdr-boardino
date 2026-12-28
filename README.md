@@ -3,8 +3,8 @@
 The local Herdr Jira board package.
 
 It contains the `boardino` layout, the Jira board strip, the native Jira issue
-details pane, the rich item dashboard tab, the authenticated Jira helper, and
-the board configuration. The Windows Herdr app still loads the three mods as
+details pane, the rich item dashboard tab, the agent switcher footer, the
+authenticated Jira helper, and the board configuration. Windows Herdr loads the mods as
 separate runtime modules because that is how Herdr layouts compose panels; this
 directory is the single release bundle for them.
 
@@ -35,6 +35,9 @@ Chat records retain the native agent session ID when Boardino can find it. Closi
 an agent tab therefore leaves a resumable chat entry in the dashboard; clicking
 it uses `codex resume <id>` or `claude --resume <id>` instead of starting a new
 conversation.
+
+Close a chat tab with **×** and reopen it from **Agent Chats**. Click the agent
+count in the footer to search and switch between running agents.
 
 ```sh
 ~/.claude/herdr/bin/boardino artifact create \

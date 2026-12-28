@@ -6,7 +6,8 @@
   "mods": [
     "mods/boardino-board-strip",
     "mods/boardino-issue-pane",
-    "mods/boardino-dashboard"
+    "mods/boardino-dashboard",
+    "mods/boardino-status"
   ],
   "helper": "bin/boardino",
   "config": "config/jira-boards.json"
