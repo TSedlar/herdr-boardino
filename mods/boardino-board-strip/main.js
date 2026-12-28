@@ -631,10 +631,10 @@ export default class JiraBoardStrip extends View {
         .child(this.syncBoardsButton(t, true));
     }
     return v_flex().id("jira-boards").w(LEFT_W).h_full().flex_none().min_h(0).gap(5).justify_start()
-      .child(h_flex().h(BOARD_HEADER_H).flex_none().px(3).items_center().gap(5)
-        .child(div().text_size(10.5).font_bold().text_color(t.foreground).child("BOARDS"))
+      .child(h_flex().h(BOARD_HEADER_H).flex_none().px(3).items_center().gap(5).text_size(10.5).line_height("14px")
+        .child(div().font_bold().text_color(t.foreground).child("BOARDS"))
         .child(div().flex_1())
-        .child(div().text_size(10).text_color(this.error ? t.blocked : t.dim).child(status))
+        .child(div().text_color(this.error ? t.blocked : t.dim).child(status))
         .child(h_flex().id("jira-boards-collapse").size(BOARD_HEADER_H).items_center().justify_center().cursor_pointer()
           .hover((s) => s.bg(t.hover)).tooltip("Collapse boards")
           .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.toggleBoards(clickCx); })
