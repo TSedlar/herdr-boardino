@@ -2,7 +2,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, hc, home, knownAgents, notify, panes, props, run, setShared, settings, shared, spaces, theme } from "herdr";
+import { exec, hc, home, knownAgents, notify, panes, props, run, setShared, settings, shared, spaces, terminals, theme } from "herdr";
 
 const BIN = () => `${home()}/.claude/herdr/bin/boardino`;
 const REFRESH_MS = 5000;
@@ -73,6 +73,15 @@ function terminalResumes(terminal, resumeId) {
     || word === `--resume=${resumeId}` || word === `--session-id=${resumeId}`);
 }
 
+function meaningfulChatTitle(value, chat, program) {
+  if (typeof value !== "string") return null;
+  const title = value.replace(/^[^\p{L}\p{N}~/]+/u, "").trim();
+  const generic = [chat.name, chat.agent, chat.agentKey, program?.name, program?.key, "bash", "shell", "terminal", "wsl"];
+  if (!title || /^[~/]|^[A-Za-z]:\\|^[^\s]+@[^\s]+/.test(title)
+      || generic.some((name) => name?.toLowerCase() === title.toLowerCase())) return null;
+  return title;
+}
+
 
 function readDashboardCache() {
   try {
@@ -117,6 +126,7 @@ export default class JiraDashboard extends View {
     this.localActions = cached.localActions ?? [];
     this.notice = null;
     this.chatRecords = cached.chats ?? [];
+    this.chatTitles = { ...cached.chatTitles };
     this.chatLoading = false;
     this.artifactLoading = false;
     this.actionLoading = false;
@@ -183,6 +193,7 @@ export default class JiraDashboard extends View {
       data: this.data,
       artifacts: this.artifacts,
       chats: this.chatRecords,
+      chatTitles: this.chatTitles,
       localActions: this.localActions,
       fetchedAt: Date.now(),
     });
@@ -235,6 +246,15 @@ export default class JiraDashboard extends View {
         const result = await exec(BIN(), ["chat", "list", "--key", this.key, "--json"], { timeout: 30000 });
         if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
         this.chatRecords = JSON.parse(result.stdout).chats ?? [];
+        const live = terminals().filter((item) => item.state === "live");
+        const titles = {};
+        for (const record of this.chatRecords) {
+          const chat = { ...record, record };
+          const terminal = this.liveChatTerminal(chat, live);
+          const title = meaningfulChatTitle(terminal?.title, chat, terminal?.program) ?? this.chatTitles[this.chatId(chat)];
+          if (title) titles[this.chatId(chat)] = title;
+        }
+        this.chatTitles = titles;
         this.saveCache();
         this.chatRecords.forEach((record) => this.discoverChatSession(record, this.chatStartMs(record), cx));
       } catch (e) {
@@ -740,17 +760,34 @@ export default class JiraDashboard extends View {
       .child(this.artifactPreview(t, artifact));
   }
 
-  chatRow(t, chat, cx) {
+  liveChatTerminal(chat, live) {
+    const current = shared("boardino.nativeChat");
+    if (current?.key === this.key && current.chatId === this.chatId(chat)) {
+      const attached = live.find((item) => item.address === current.address);
+      if (attached) return attached;
+    }
+    const label = this.chatLabel(chat);
+    const resumeId = chat.record?.resumeId;
+    return live.find((item) => item.labels?.["boardino.chat"] === label)
+      ?? (resumeId ? live.find((item) => terminalResumes(item, resumeId)) : null);
+  }
+
+  chatRow(t, chat, live) {
     const tab = chat.tab;
-    const program = this.programFor(tab) ?? this.agents.find((agent) => agent.key === chat.agentKey);
+    const terminal = this.liveChatTerminal(chat, live);
+    const program = this.programFor(tab) ?? this.agents.find((agent) => agent.key === chat.agentKey) ?? terminal?.program;
     const archived = Boolean(chat.archived);
     const id = this.chatId(chat);
+    const working = (terminal?.status ?? tab?.status) === "working";
+    const title = meaningfulChatTitle(terminal?.title, chat, program) ?? this.chatTitles[id]
+      ?? this.data?.fields?.summary ?? (this.p.title !== this.key ? this.p.title : null) ?? "Untitled chat";
     return h_flex().id(`boardino-chat-${id}`).h(42).px(8).gap(8).rounded(6).bg(this.selectedChatId === id ? t.selected : t.raised)
       .hover((s) => s.bg(t.hover)).cursor_pointer().on_click((_e, clickCx) => this.selectChat(chat, clickCx))
       .child(this.programIcon(program, 16, t.foreground))
       .child(v_flex().flex_1().min_w(0)
         .child(div().truncate().text_size(12).text_color(t.foreground).child(chat.name))
-        .child(div().text_size(10.5).text_color(tab?.status === "blocked" ? t.blocked : t.dim).child(tab?.status ?? (archived ? "archived" : chat.record?.state === "open" ? "starting…" : chat.record?.resumeId ? "closed · ready to resume" : "ready to start"))))
+        .child(div().truncate().text_size(10.5).text_color(t.dim).child(title)))
+      .when(working, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .child(this.iconButton(t, `boardino-chat-${archived ? "restore" : "archive"}-${id}`, "mods/workspace-chrome/archive.svg", archived ? "Restore chat" : "Archive chat", (_e, clickCx) => archived ? this.restoreChat(chat, clickCx) : this.archiveChat(chat, clickCx)))
       .child(this.iconButton(t, `boardino-chat-delete-${id}`, "mods/board-strip/icons/trash-2.svg", "Delete chat", (_e, clickCx) => this.deleteChat(chat, clickCx)));
   }
@@ -864,12 +901,13 @@ export default class JiraDashboard extends View {
 
     const newChatButtons = h_flex().gap(7).flex_wrap()
       .children(this.agents.map((agent) => this.agentButton(t, agent, (_e, clickCx) => this.newChat(agent, clickCx))));
+    const live = terminals().filter((item) => item.state === "live");
     const chatList = v_flex().gap(7)
-      .children(activeChats.map((chat) => this.chatRow(t, chat, cx)))
+      .children(activeChats.map((chat) => this.chatRow(t, chat, live)))
       .when(!activeChats.length, (el) => el.child(div().text_size(12).text_color(t.dim).child("No active chats linked to this item yet.")))
       .when(Boolean(archivedChats.length), (el) => el
         .child(div().pt(4).text_size(10.5).font_semibold().text_color(t.muted).child(`ARCHIVED · ${archivedChats.length}`))
-        .children(archivedChats.map((chat) => this.chatRow(t, chat, cx))))
+        .children(archivedChats.map((chat) => this.chatRow(t, chat, live))))
       .child(newChatButtons);
     const chatSection = this.section(t, "AGENT CHATS", chatList);
     const artifactList = this.artifacts.length
