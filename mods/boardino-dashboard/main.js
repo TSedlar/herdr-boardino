@@ -14,6 +14,7 @@ const RIGHT_CHATS = "boardino.rightChats";
 const CHAT_SURFACES = { dashboard: "boardino.nativeChat", jira: "boardino.jiraChat" };
 const RENDER_TIMEOUT_MS = 60000;
 const pendingChatTerminals = new Map();
+const recoveringRestoredChats = new Set();
 const FALLBACK_AGENT_RUNS = {
   claude: ["claude"],
   codex: ["codex", "--no-daemon"],
@@ -76,6 +77,14 @@ function terminalResumes(terminal, resumeId) {
   return words.some((word, index) =>
     (word === "resume" || word === "--resume" || word === "--session-id") && words[index + 1] === resumeId
     || word === `--resume=${resumeId}` || word === `--session-id=${resumeId}`);
+}
+
+function isRecoveredShell(terminal) {
+  const [program = "", ...args] = terminal?.argv ?? [];
+  const shell = program.split(/[\\/]/).at(-1).replace(/\.exe$/i, "");
+  const shellCommand = args.some((arg) => !arg.startsWith("-") || /^-[^-]*c|^--command/.test(arg));
+  return /^(?:bash|sh|zsh|fish|dash|pwsh|powershell|cmd)$/i.test(shell)
+    && !shellCommand && !terminal.reported && !terminal.report && !terminal.status;
 }
 
 function meaningfulChatTitle(value, chat, program) {
@@ -271,6 +280,7 @@ export default class JiraDashboard extends View {
         this.chatTitles = titles;
         this.saveCache();
         this.chatRecords.forEach((record) => this.discoverChatSession(record, this.chatStartMs(record), cx));
+        if (this.p.nativeRail && this.p.chatId) this.recoverRestoredChat(cx);
       } catch (e) {
         // Keep cached chats visible while the helper or network is unavailable.
       } finally {
@@ -463,10 +473,9 @@ export default class JiraDashboard extends View {
       return terminalList(payload).filter((item) => item.state === "live" && item.address);
     };
     const labeled = await list(["--label", `boardino.chat=${label}`]);
-    if (!resumeId || !this.resumeSupported(chat.agentKey)) return labeled[0]?.address ?? null;
-
     // Older Boardino versions parked native panes without a chat label.
-    const live = await list([]);
+    const canResume = Boolean(resumeId && this.resumeSupported(chat.agentKey));
+    const live = canResume ? await list([]) : [];
     const labeledAddresses = new Set(labeled.map((item) => item.address));
     const candidates = new Map(labeled.map((item) => [item.address, item]));
     for (const item of live) {
@@ -479,8 +488,8 @@ export default class JiraDashboard extends View {
       if (result.code !== 0 || !terminal) throw new Error("A Herdr session changed during lookup. Select the chat to retry.");
       return { ...terminal, address };
     }));
-    const matches = details.filter((item) => item.state === "live"
-      && (terminalResumes(item, resumeId) || labeledAddresses.has(item.address)));
+    const matches = details.filter((item) => item.state === "live" && !isRecoveredShell(item)
+      && (labeledAddresses.has(item.address) || (canResume && terminalResumes(item, resumeId))));
     matches.sort((a, b) => (a.created_ms ?? Infinity) - (b.created_ms ?? Infinity));
     if (!agentKey.includes("codex")) return matches[0]?.address ?? null;
 
@@ -491,6 +500,34 @@ export default class JiraDashboard extends View {
     }
     if (matches.length) return matches[0].address;
     return null;
+  }
+
+  recoverRestoredChat(cx) {
+    const record = this.chatRecords.find((item) => this.chatId({ record: item }) === this.p.chatId);
+    if (!record?.resumeId || !this.resumeSupported(record.agentKey)) return;
+    const surface = this.p.jiraRail ? "jira" : "dashboard";
+    const key = CHAT_SURFACES[surface];
+    const current = shared(key);
+    if (current?.tab !== this.activeDashboardTab()?.id || current?.chatId !== this.p.chatId || !current.address || current.visible === false) return;
+    if (recoveringRestoredChats.has(record.id)) return;
+    recoveringRestoredChats.add(record.id);
+    cx.spawn(async (cx) => {
+      let attempted = false;
+      try {
+        const result = await hc(["get", current.address, "--json"]);
+        const terminal = parseJson(result.stdout);
+        if (result.code !== 0 || !isRecoveredShell(terminal)) return;
+        const selected = shared(key);
+        if (selected?.address !== current.address || selected.tab !== current.tab || selected.visible === false
+            || this.activeDashboardTab()?.id !== current.tab) return;
+        attempted = true;
+        this.showChatTerminal({ record, name: record.name, agentKey: record.agentKey }, cx);
+      } catch {
+        // Clicking the chat tab retries an unavailable Core lookup.
+      } finally {
+        if (!attempted) recoveringRestoredChats.delete(record.id);
+      }
+    });
   }
 
   async startNativeTerminal(chat) {
@@ -553,14 +590,15 @@ export default class JiraDashboard extends View {
     setShared(requestKey, token);
     this.chatTerminalError = null;
     const alreadyOpen = shared(sourceKey);
-    if (moveTo && alreadyOpen?.tab === tab && alreadyOpen.chatId === chatId) {
-      open(alreadyOpen.address);
-      return;
-    }
     const machine = spaces().find((space) => space.active)?.machine ?? "";
     const launchKey = `${machine}:${chatId}`;
     if (!pendingChatTerminals.has(launchKey)) {
       const launch = (async () => {
+        if (moveTo && alreadyOpen?.tab === tab && alreadyOpen.chatId === chatId) {
+          const result = await hc(["get", alreadyOpen.address, "--json"]);
+          const terminal = parseJson(result.stdout);
+          if (result.code === 0 && terminal?.state === "live" && !isRecoveredShell(terminal)) return alreadyOpen.address;
+        }
         return await this.findNativeTerminal(chat) ?? await this.startNativeTerminal(chat);
       })();
       pendingChatTerminals.set(launchKey, launch);
