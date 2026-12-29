@@ -116,6 +116,8 @@ conversation.
 Close a chat tab with **×** and reopen it from **Agent Chats**. Click the agent
 count in the footer to search and switch between running agents.
 
+![Agent picker hovering above the agent count, with live session names and statuses](docs/boardino-agent-picker.png)
+
 The magnifying glass next to the agent count searches recent saved Claude Code
 and Codex conversations, Jira issues, and local task titles. Enter a query and
 press Enter or click **Search**. Toggle **Regex** to use a case-insensitive pattern.
