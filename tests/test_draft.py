@@ -18,7 +18,7 @@ class DraftTest(unittest.TestCase):
             return boardino_draft.wait_for_input("t1")
 
     def test_separates_instructions_without_submitting(self):
-        self.assertEqual([b"\x1b[200~Use Boardino.\n\n\x1b[201~", b"\x1b[200~---\n\x1b[201~"],
+        self.assertEqual([b"\x1b[200~Use Boardino.\n\n\x1b[201~", b"\x1b[200~---\n\n\x1b[201~"],
                          boardino_draft.draft_pastes("Use Boardino.\n"))
 
     def test_rejects_control_characters(self):

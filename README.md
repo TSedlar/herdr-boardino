@@ -129,7 +129,7 @@ it uses `codex resume <id>` or `claude --resume <id>` instead of starting a new
 conversation.
 
 New agent chats start with the item's context as an unsent draft, followed by a
-blank line and `---`. Type your message below it and press Enter to send both.
+blank line, `---`, and another blank line. Type your message there and press Enter to send both.
 If the agent asks a startup question first, the draft appears once you answer.
 
 Close a chat tab with **×** and reopen it from **Agent Chats**. Click the agent

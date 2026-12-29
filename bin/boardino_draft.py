@@ -12,7 +12,7 @@ import time
 
 
 BRACKETED_MODE = re.compile(rb"\x1b\[\?2004([hl])")
-INPUT_SEPARATOR = "---\n"
+INPUT_SEPARATOR = "---\n\n"
 STARTUP_TIMEOUT = 300
 ATTACH_TIMEOUT = 4
 PASTE_INTERVAL = 0.3
