@@ -156,6 +156,22 @@ export default class JiraIssuePane extends View {
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(onClick).child(label);
   }
 
+  headerAction(t, id, label, onClick, icon, onMenu) {
+    return h_flex().id(id).h(31).px(6).gap(5).items_center().flex_none().rounded(6)
+      .text_size(11.5).text_color(t.muted).cursor_pointer()
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(onClick)
+      .when(Boolean(onMenu), (el) => el.on_mouse_down("right", onMenu))
+      .when(Boolean(icon), (el) => el.child(svg(icon).size(13).flex_none().text_color(t.accent)))
+      .child(label);
+  }
+
+  openChat(key, title, choosePlacement = false) {
+    openOverlay({
+      mod: "boardino-dashboard", kind: "popup", width: choosePlacement ? 240 : 320,
+      props: { key, title, nativeRail: true, quickChatMenu: true, choosePlacement },
+    });
+  }
+
   section(t, title, body) {
     return v_flex().gap(5).pb(12).border_b(1).border_color(t.border)
       .child(div().text_size(10.5).font_semibold().text_color(t.muted).child(title))
@@ -216,19 +232,15 @@ export default class JiraIssuePane extends View {
           .child(svg("mods/strip-tabs/square-kanban.svg").size(13).flex_none().text_color(t.accent))
           .child(v_flex().flex_none()
             .child(div().text_size(10).font_semibold().text_color(t.muted).child("JIRA ITEM"))
-            .child(div().text_size(10.5).text_color(t.dim).child(d.key ?? key)))
-          .child(h_flex().id("boardino-issue-chat").h(31).px(10).gap(7).items_center().rounded(6)
-            .border_1().border_color(t.background).bg(t.background).text_size(11.5).text_color(t.muted)
-            .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .on_click(() => openOverlay({
-              mod: "boardino-dashboard", kind: "popup", width: 320,
-              props: { key, title, nativeRail: true, quickChatMenu: true },
+            .child(div().text_size(10.5).text_color(t.dim).child(d.key ?? key))))
+        .child(h_flex().ml_auto().gap(3).items_center().flex_none()
+          .child(this.headerAction(t, "boardino-dashboard", "Open Dashboard", () => this.openDashboard(), "mods/strip-tabs/square-kanban.svg"))
+          .child(this.headerAction(t, "boardino-issue-chat", "Chat", () => this.openChat(key, title), "mods/workspace-chrome/terminal.svg",
+            (_event, cx) => {
+              cx.stop_propagation();
+              this.openChat(key, title, true);
             }))
-            .child(svg("mods/workspace-chrome/terminal.svg").size(13).flex_none().text_color(t.accent))
-            .child("Chat")))
-        .child(h_flex().gap(8).items_center().flex_none()
-          .child(this.button(t, "boardino-dashboard", "Open Dashboard", () => this.openDashboard()))
-          .child(this.button(t, "jira-open", "Open in Jira", () => exec("open", [url])))
+          .child(this.headerAction(t, "jira-open", "Open in Jira ↗", () => exec("open", [url])))
           .child(this.button(t, "jira-close", "×", () => this.close()))))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar().mode("always").px(14).py(16).gap(14)
         .child(div().text_size(18).line_height("23px").text_color(t.foreground).whitespace_normal().child(title))

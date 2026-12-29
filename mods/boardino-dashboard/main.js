@@ -162,6 +162,7 @@ export default class JiraDashboard extends View {
     this.agents = (shared("new-menu.agents")?.[machine ?? ""] ?? []).filter((agent) => agent.installed);
     this.loading = !this.data;
     if (this.p.quickChatMenu) {
+      this.quickChatSurface = this.p.choosePlacement ? null : "jira";
       this.loadChats(cx);
       cx.spawn(async (cx) => {
         try {
@@ -207,7 +208,7 @@ export default class JiraDashboard extends View {
     return pane && (!this.p.pane || pane.pane === this.p.pane) ? tab : null;
   }
 
-  queueSideChat(choice) {
+  queueQuickChat(choice) {
     const allSpaces = spaces();
     const active = allSpaces.find((space) => space.active);
     if (!active) return;
@@ -216,7 +217,7 @@ export default class JiraDashboard extends View {
     const findDashboard = (space) => space.tabs.find((tab) => tab.name === name && dashboardTabs.has(tab.id));
     const existing = findDashboard(active) ?? allSpaces.map(findDashboard).find(Boolean);
     if (this.p.overlay) closeOverlay(this.p.overlay);
-    setShared(QUICK_CHAT, { ...choice, key: this.key, tab: existing?.id ?? "", expires: Date.now() + 15000 });
+    setShared(QUICK_CHAT, { ...choice, surface: this.quickChatSurface ?? "jira", key: this.key, tab: existing?.id ?? "", expires: Date.now() + 15000 });
     if (existing) run("tab.select", { id: existing.id });
     else run("tab.new", { space: active.id, name, mod: "boardino-dashboard", props: { key: this.key, title: this.p.title ?? this.key } });
   }
@@ -232,21 +233,44 @@ export default class JiraDashboard extends View {
     if (!tab || (request.tab && tab !== request.tab)) return;
     if (request.agent && this.chatLoading) return;
     setShared(QUICK_CHAT, null);
+    const surface = request.surface === "dashboard" ? "dashboard" : "jira";
     if (request.chat) {
-      this.showChatTerminal(request.chat, cx, "jira");
+      if (surface === "dashboard" && !this.p.nativeRail) {
+        this.sectionId = "chats";
+        this.selectedChatId = this.chatId(request.chat);
+      }
+      this.showChatTerminal(request.chat, cx, surface);
     } else if (request.agent) {
       if (!this.agents.some((agent) => agent.key === request.agent.key)) this.agents.push(request.agent);
-      this.newChat(request.agent, cx, "jira");
+      this.newChat(request.agent, cx, surface);
     }
   }
 
+  openOnlyQuickChat() {
+    if (!this.quickChatSurface) return false;
+    const active = this.chatRecords.filter((record) => record.state !== "archived");
+    if (active.length !== 1) return false;
+    const [record] = active;
+    this.queueQuickChat({ chat: { record, name: record.name, agentKey: record.agentKey } });
+    return true;
+  }
+
   quickChatMenu(t) {
+    if (!this.quickChatSurface) {
+      const place = (surface) => (_event, cx) => {
+        this.quickChatSurface = surface;
+        if (this.chatLoading || !this.openOnlyQuickChat()) cx.notify();
+      };
+      return v_flex().w_full().p(5).gap(4).bg(t.popover)
+        .child(this.button(t, "chat-open-side", "Open to the side", place("jira")))
+        .child(this.button(t, "chat-open-dashboard", "Open in Dashboard", place("dashboard")));
+    }
     const { activeChats } = this.chats();
     const chatButtons = activeChats.filter((chat) => chat.record).map((chat) => (
       this.button(t, `quick-chat-${this.chatId(chat)}`, chat.name,
-        () => this.queueSideChat({ chat: { name: chat.name, agentKey: chat.agentKey, record: chat.record } }))
+        () => this.queueQuickChat({ chat: { name: chat.name, agentKey: chat.agentKey, record: chat.record } }))
     ));
-    const agentButtons = this.agents.map((agent) => this.agentButton(t, agent, () => this.queueSideChat({ agent })));
+    const agentButtons = this.agents.map((agent) => this.agentButton(t, agent, () => this.queueQuickChat({ agent })));
     return v_flex().w_full().p(8).gap(7).bg(t.popover)
       .child(div().text_size(12).font_semibold().text_color(t.foreground).child(`${this.key} chats`))
       .child(v_flex().min_h(0).max_h(190).gap(4).overflow_y_scrollbar()
@@ -337,14 +361,7 @@ export default class JiraDashboard extends View {
         const result = await exec(BIN(), ["chat", "list", "--key", this.key, "--json"], { timeout: 30000 });
         if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
         this.chatRecords = JSON.parse(result.stdout).chats ?? [];
-        if (this.p.quickChatMenu) {
-          const active = this.chatRecords.filter((record) => record.state !== "archived");
-          if (active.length === 1) {
-            const [record] = active;
-            this.queueSideChat({ chat: { record, name: record.name, agentKey: record.agentKey } });
-            return;
-          }
-        }
+        if (this.p.quickChatMenu && this.openOnlyQuickChat()) return;
         const live = terminals().filter((item) => item.state === "live");
         const titles = {};
         for (const record of this.chatRecords) {
