@@ -7,10 +7,16 @@ import select
 import signal
 import struct
 import subprocess
+import sys
 import time
 
 
 BRACKETED_MODE = re.compile(rb"\x1b\[\?2004([hl])")
+INPUT_SEPARATOR = "---\n"
+STARTUP_TIMEOUT = 300
+ATTACH_TIMEOUT = 4
+PASTE_INTERVAL = 0.3
+POLL_INTERVAL = 0.2
 
 
 def _terminal_state(address, deadline):
@@ -24,28 +30,56 @@ def _terminal_state(address, deadline):
     return json.loads(result.stdout)
 
 
+def _is_unused(info):
+    return info.get("state") == "live" and info.get("turn") == 0
+
+
+def _is_idle(info):
+    return (info.get("status") or {}).get("state") == "idle"
+
+
+def wait_for_input(address, timeout=STARTUP_TIMEOUT):
+    """Wait while the person answers startup prompts. Return None once the chat is used or closed."""
+    deadline = time.monotonic() + timeout
+    while True:
+        info = _terminal_state(address, deadline)
+        if not _is_unused(info):
+            return None
+        if _is_idle(info):
+            return info
+        time.sleep(POLL_INTERVAL)
+
+
+def draft_pastes(text):
+    """Claude Code hides a paste with three or more line breaks, so send the separator on its own."""
+    text = text.replace("\r\n", "\n")
+    if re.search(r"[\x00-\x08\x0b-\x1f\x7f]", text):
+        raise RuntimeError("Draft contains terminal control characters.")
+    return [b"\x1b[200~" + part.encode() + b"\x1b[201~" for part in (text.rstrip("\n") + "\n\n", INPUT_SEPARATOR)]
+
+
+def prefill_in_background(address, text):
+    """Keep waiting for the agent after the dashboard view that started it closes."""
+    if not address or not text:
+        raise RuntimeError("chat draft requires --terminal and --body.")
+    draft_pastes(text)
+    subprocess.Popen([sys.executable, __file__, address, text], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return {"waiting": True}
+
+
 def prefill_draft(address, text):
-    """Send one bracketed paste, with no submit key, to an idle new agent."""
+    """Send bracketed pastes, with no submit key, to an idle new agent."""
     import fcntl
     import pty
     import termios
 
-    if not address or not text:
-        raise RuntimeError("chat draft requires --terminal and --body.")
-    text = text.replace("\r\n", "\n")
-    if re.search(r"[\x00-\x08\x0b-\x1f\x7f]", text):
-        raise RuntimeError("Draft contains terminal control characters.")
-    payload = b"\x1b[200~" + (text.rstrip("\n") + "\n\n").encode() + b"\x1b[201~"
-    deadline = time.monotonic() + 4
-    while True:
-        info = _terminal_state(address, deadline)
-        status = (info.get("status") or {}).get("state")
-        if info.get("state") != "live" or info.get("turn") != 0 or status == "blocked":
-            return {"inserted": False}
-        if status == "idle":
-            break
-        time.sleep(0.15)
+    pastes = draft_pastes(text)
+    info = wait_for_input(address)
+    if not info:
+        return {"inserted": False}
 
+    deadline = time.monotonic() + ATTACH_TIMEOUT
     pid, fd = pty.fork()
     if pid == 0:
         try:
@@ -62,13 +96,13 @@ def prefill_draft(address, text):
             modes = BRACKETED_MODE.findall(output)
             if modes and modes[-1] == b"h":
                 current = _terminal_state(address, deadline)
-                if current.get("state") != "live" or current.get("turn") != 0 \
-                        or (current.get("status") or {}).get("state") != "idle":
+                if not _is_unused(current) or not _is_idle(current):
                     return {"inserted": False}
                 # Wait briefly for the attach client to forward the input before detaching.
-                while payload:
-                    payload = payload[os.write(fd, payload):]
-                time.sleep(0.2)
+                for paste in pastes:
+                    while paste:
+                        paste = paste[os.write(fd, paste):]
+                    time.sleep(PASTE_INTERVAL)
                 return {"inserted": True}
         return {"inserted": False}
     finally:
@@ -78,3 +112,7 @@ def prefill_draft(address, text):
         except ProcessLookupError:
             pass
         os.waitpid(pid, 0)
+
+
+if __name__ == "__main__":
+    prefill_draft(*sys.argv[1:])

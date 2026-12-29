@@ -834,9 +834,9 @@ export default class JiraDashboard extends View {
     if (draft && !chat.record?.resumeId) {
       try {
         const prefill = await exec(BIN(), ["chat", "draft", "--terminal", address, "--body", draft, "--json"], { timeout: 6000 });
-        if (prefill.code !== 0 || !parseJson(prefill.stdout)?.inserted) throw new Error("The agent input was unavailable.");
+        if (prefill.code !== 0) throw new Error("Could not prepare the draft.");
       } catch {
-        notify({ title: "Chat opened without a draft", body: "The agent input wasn’t ready. You can type your first message in the terminal." });
+        notify({ title: "Chat opened without a draft", body: "Boardino couldn’t prepare the draft. You can type your first message in the terminal." });
       }
     }
     return address;

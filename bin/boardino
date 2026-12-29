@@ -17,7 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from boardino_discovery import HTML_SUFFIXES, Discovery
-from boardino_draft import prefill_draft
+from boardino_draft import prefill_in_background
 from boardino_github import pull_requests
 from boardino_render import render
 from boardino_search import matcher, search_chats, search_jira, snippet
@@ -618,7 +618,7 @@ def main():
             elif args.artifact_action == "discover":
                 result = chat_discover(args.agent_key, args.body, args.after_ms)
             elif args.artifact_action == "draft":
-                result = prefill_draft(args.terminal, args.body)
+                result = prefill_in_background(args.terminal, args.body)
             elif args.artifact_action == "delete":
                 result = chat_delete(args.id)
             else:
