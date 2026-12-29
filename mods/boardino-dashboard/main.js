@@ -246,20 +246,11 @@ export default class JiraDashboard extends View {
     }
   }
 
-  openOnlyQuickChat() {
-    if (!this.quickChatSurface) return false;
-    const active = this.chatRecords.filter((record) => record.state !== "archived");
-    if (active.length !== 1) return false;
-    const [record] = active;
-    this.queueQuickChat({ chat: { record, name: record.name, agentKey: record.agentKey } });
-    return true;
-  }
-
   quickChatMenu(t) {
     if (!this.quickChatSurface) {
       const place = (surface) => (_event, cx) => {
         this.quickChatSurface = surface;
-        if (this.chatLoading || !this.openOnlyQuickChat()) cx.notify();
+        cx.notify();
       };
       return v_flex().w_full().p(5).gap(4).bg(t.popover)
         .child(this.button(t, "chat-open-side", "Open to the side", place("jira")))
@@ -361,7 +352,6 @@ export default class JiraDashboard extends View {
         const result = await exec(BIN(), ["chat", "list", "--key", this.key, "--json"], { timeout: 30000 });
         if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
         this.chatRecords = JSON.parse(result.stdout).chats ?? [];
-        if (this.p.quickChatMenu && this.openOnlyQuickChat()) return;
         const live = terminals().filter((item) => item.state === "live");
         const titles = {};
         for (const record of this.chatRecords) {
