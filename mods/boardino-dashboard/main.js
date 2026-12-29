@@ -155,7 +155,6 @@ export default class JiraDashboard extends View {
     this.artifactError = null;
     this.sectionId = this.p.nativeRail ? "chats" : "overview";
     this.selectedChatId = this.p.chatId ?? null;
-    this.selectedArtifactId = null;
     this.page = null;
     this.pageError = null;
     this.pageRequest = null;
@@ -519,7 +518,6 @@ export default class JiraDashboard extends View {
           })]
       : [this.workspaceTab(t, "overview", `${this.key} Dashboard`, this.sectionId === "overview", svg("mods/boardino-tabs/square-kanban.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("overview", clickCx))];
     if (!jira) {
-      tabs.push(this.workspaceTab(t, "artifacts", `${this.key} Artifacts`, this.sectionId === "artifacts", svg("mods/workspace-chrome/file-text.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("artifacts", clickCx)));
       tabs.push(...this.openArtifacts().map(({ id, title }) => this.workspaceTab(t, `artifact-${id}`, title, this.sectionId === ARTIFACT_SECTION + id, svg("mods/workspace-chrome/file-text.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection(ARTIFACT_SECTION + id, clickCx), (_e, clickCx) => this.closeArtifact(id, clickCx))));
     }
     tabs.push(...chats.filter((chat) => {
@@ -1008,21 +1006,18 @@ export default class JiraDashboard extends View {
 
   selectArtifact(artifact, cx) {
     cx.stop_propagation();
-    if (artifact.kind === "html") {
-      this.pageRequest = null;
-      const open = this.openArtifacts();
-      if (!open.some(({ id }) => id === artifact.id)) this.setOpenArtifacts([...open, { id: artifact.id, title: artifact.title }]);
-      this.showSection(ARTIFACT_SECTION + artifact.id, cx);
-      return;
+    if (artifact.kind === "html") this.pageRequest = null;
+    const open = this.openArtifacts();
+    if (!open.some(({ id }) => id === artifact.id)) {
+      this.setOpenArtifacts([...open, { id: artifact.id, title: artifact.title ?? "Untitled artifact" }]);
     }
-    this.selectedArtifactId = artifact.id;
-    this.showSection("artifacts", cx);
+    this.showSection(ARTIFACT_SECTION + artifact.id, cx);
   }
 
   closeArtifact(artifactId, cx) {
     cx.stop_propagation();
     this.setOpenArtifacts(this.openArtifacts().filter(({ id }) => id !== artifactId));
-    if (this.sectionId === ARTIFACT_SECTION + artifactId) this.showSection("artifacts", cx);
+    if (this.sectionId === ARTIFACT_SECTION + artifactId) this.showSection("overview", cx);
   }
 
   loadPage(artifact, cx) {
@@ -1051,6 +1046,10 @@ export default class JiraDashboard extends View {
   artifactPage(t, artifact, cx) {
     const message = (text) => div().p(24).text_size(12).text_color(t.dim).child(text);
     if (!artifact) return message(this.artifactLoading ? "Loading artifact…" : "This artifact is no longer linked to this item.");
+    if (artifact.kind !== "html") {
+      return v_flex().flex_1().min_h(0).overflow_y_scrollbar().px(24).py(14)
+        .child(this.artifactDetail(t, artifact));
+    }
     if (artifact.viewable) this.loadPage(artifact, cx);
     const href = artifact.url ?? artifact.path;
     const toolbar = h_flex().h(42).px(14).gap(8).items_center().flex_none().border_b(1).border_color(t.border)
@@ -1187,8 +1186,7 @@ export default class JiraDashboard extends View {
       .child(div().text_size(12.5).text_color(t.foreground).child(content.markdown || "This artifact is ready for content from any agent."));
   }
 
-  artifactDetail(t, artifact, cx) {
-    if (!artifact) return div().text_size(12).text_color(t.dim).child("Select an artifact to preview it here.");
+  artifactDetail(t, artifact) {
     const href = artifact.url ?? artifact.path;
     const whiteboardTools = artifact.kind === "whiteboard"
       ? h_flex().gap(6)
@@ -1199,7 +1197,7 @@ export default class JiraDashboard extends View {
     return v_flex().gap(8).pt(8)
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().text_size(12).font_semibold().text_color(t.foreground).child(artifact.title))
-        .child(this.button(t, "boardino-artifact-export", "Export .zip", () => this.exportArtifact(artifact, cx)))
+        .child(this.button(t, "boardino-artifact-export", "Export .zip", (_e, clickCx) => this.exportArtifact(artifact, clickCx)))
         .children(this.localActions.map((action) => this.button(t, `boardino-artifact-action-${action.id}`, action.label, (_e, clickCx) => this.runLocalAction(action, artifact, clickCx))))
         .when(Boolean(href), (el) => el.child(this.button(t, "boardino-artifact-source", "Open source", () => exec("open", [href])))))
       .when(Boolean(whiteboardTools), (el) => el.child(whiteboardTools))
@@ -1344,7 +1342,7 @@ export default class JiraDashboard extends View {
     const returning = shared("boardino.dashboardReturn");
     if (returning?.tab && returning.tab === this.activeDashboardTab()?.id && returning.token !== this.returnToken) {
       this.returnToken = returning.token;
-      this.sectionId = returning.sectionId;
+      this.sectionId = returning.sectionId === "artifacts" ? "overview" : returning.sectionId;
     }
     const chatLists = this.chats();
     if (this.sectionId.startsWith(ARTIFACT_SECTION)) {
@@ -1386,16 +1384,13 @@ export default class JiraDashboard extends View {
       ? v_flex().gap(6).children(this.artifacts.map((artifact, i) => this.artifactRow(t, artifact, i, cx)))
       : div().text_size(12).text_color(this.artifactError ? t.blocked : t.dim).child(this.artifactError ?? "No Boardino artifacts linked to this item yet.");
     const artifactSection = this.section(t, `BOARDINO ARTIFACTS · ${this.artifacts.length}`, artifactList);
-    const selectedArtifact = this.artifacts.find((artifact) => artifact.id === this.selectedArtifactId);
     const context = v_flex().gap(6)
       .child(div().text_size(11).font_semibold().text_color(t.muted).child("ITEM CONTEXT"))
       .child(div().text_size(12.5).text_color(t.foreground).child(title))
       .child(div().text_size(11.5).text_color(t.dim).child(d ? `${statusName} · ${assigneeName}` : (this.error ?? (this.loading ? "Loading Jira details…" : "Jira details unavailable"))));
     const sectionBody = this.sectionId === "chats"
       ? v_flex().flex_1().min_h(0).child(this.chatWorkspace(t))
-      : this.sectionId === "artifacts"
-        ? v_flex().gap(18).child(artifactSection).child(this.artifactDetail(t, selectedArtifact, cx)).child(context)
-        : v_flex().gap(18).child(chatSection).child(artifactSection).child(context);
+      : v_flex().gap(18).child(chatSection).child(artifactSection).child(context);
     const body = v_flex().flex_1().min_h(0).overflow_y_scrollbar().mode("always").w_full().max_w(1100).px(24).py(22).gap(18)
       .child(sectionBody);
     return v_flex().id("boardino-dashboard").size_full().min_h(0).bg(t.background)

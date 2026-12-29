@@ -114,14 +114,12 @@ the next refresh runs. The overview uses one bulk Jira search; parent links for
 subtasks are hydrated afterward, and full issue details are fetched only when an
 item is opened.
 
-The dashboard tab is opened from an item’s details pane. It is designed to grow
-with linked Herdr agent chats and Boardino artifacts. The dashboard owns an
-internal Overview / Chats / Artifacts tab row; artifact previews stay inside
-that dashboard pane. Artifacts that a linked Claude or Codex chat publishes
+Open the dashboard from an item’s details pane to see linked agent chats and
+Boardino artifacts. Select an artifact from the dashboard’s **Boardino Artifacts**
+section to open it in its own closable tab. Artifacts that a linked Claude or Codex chat publishes
 (Claude artifacts and configured artifact services) are listed without being
-registered. An HTML
-artifact opens in its own closable tab: Herdr has no web view, so headless
-Chrome or Chromium draws the page and the tab shows it, with working links.
+registered. Headless Chrome or Chromium draws HTML artifacts for the preview,
+including working links.
 One with no HTML on this machine offers Open in browser instead. Artifacts are intentionally stored locally by Boardino
 rather than as Jira attachments:
 
