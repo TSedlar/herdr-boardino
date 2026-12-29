@@ -813,7 +813,7 @@ export default class JiraBoardStrip extends View {
     const overflowing = this.lanesWidth > 0 && contentWidth > this.lanesWidth + 1;
     const status = this.data?.board?.kind === "local" ? "Local board" : this.transitioning ? `Moving ${this.transitioning}…` : this.loading ? (this.data ? "Refreshing Jira…" : "Checking Jira…") : this.refreshingBoards.has(this.selectedId) ? "Syncing Jira…" : this.hydrating.has(this.selectedId) ? "Linking subtasks…" : this.error ? "Jira check failed" : `Jira checked ${ago(this.data?.checked)}`;
     return h_flex().id("boardino-board-strip").size_full().h_full().min_w(0).min_h(0).gap(8).px(8).py(6)
-      .bg(t.canvas).text_color(t.foreground)
+      .border_t(1).border_color(t.border).bg(t.canvas).text_color(t.foreground)
       .on_window_mouse_move((event, moveCx) => {
         if (!this.drag) return;
         if (event.pressed_button !== "left") {
