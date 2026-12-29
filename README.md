@@ -2,6 +2,38 @@
 
 The local Herdr Jira board package.
 
+## Requirements
+
+Install these on the host that runs Herdr commands. For Windows Herdr with WSL
+terminals, use your WSL distro.
+
+- **Herdr desktop and Python 3** run the layout and its helper.
+- **GitHub CLI (`gh`)** downloads the private package and searches for pull
+  requests. On Ubuntu or Debian, run `sudo apt update && sudo apt install gh`.
+  Sign in with `gh auth login --hostname github.com --web`. [GitHub CLI installation options](https://github.com/cli/cli#installation)
+- **Atlassian CLI (`acli`)** reads Jira boards and issues and posts comments.
+  Install it with the commands below, then sign in with `acli jira auth login --web`.
+  [Atlassian CLI installation options](https://developer.atlassian.com/cloud/acli/guides/install-acli/)
+
+For ACLI on Ubuntu or Debian, this downloads the official binary for x86-64
+or ARM64 and installs it on the system PATH.
+
+```bash
+(
+  set -e
+  arch="$(dpkg --print-architecture)"
+  case "$arch" in
+    amd64|arm64) ;;
+    *) echo "See the Atlassian install guide for $arch." >&2; exit 1 ;;
+  esac
+  acli_download="$(mktemp)"
+  trap 'rm -f -- "$acli_download"' EXIT
+  curl -fsSL "https://acli.atlassian.com/linux/latest/acli_linux_${arch}/acli" -o "$acli_download"
+  sudo install -m 0755 "$acli_download" /usr/local/bin/acli
+)
+acli jira auth login --web
+```
+
 ## Install
 
 Run this on the machine that runs Herdr commands. For Windows Herdr with WSL
@@ -12,8 +44,7 @@ terminals, run it from WSL. Use a GitHub CLI login with access to this private r
 ```
 
 If you have multiple Herdr installs, set `HERDR_APP_CONFIG_DIR` before running it.
-Select the **boardino** layout in Herdr after installation. Python 3 and an
-authenticated Atlassian CLI (`acli`) are required for Jira. For GitHub PR search, set
+Select the **boardino** layout in Herdr after installation. For GitHub PR search, set
 `"org"` to your GitHub organization in `~/.config/boardino/config.json`.
 
 Re-running the installer updates the package, backs up a changed layout, and

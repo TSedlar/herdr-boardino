@@ -103,7 +103,7 @@ function nativeChatLayout(tree, chat) {
 }
 
 function jiraChatLayout(tree, jira, chat) {
-  const panel = findNode(tree, "panel");
+  const panel = findNode(tree, "panel-frame") ?? findNode(tree, "panel");
   const body = panel?.children.find((node) => node.id === "panel-body");
   if (!body) return false;
   const rail = panel.children.find((node) => node.id === "boardino-jira-tabs");
