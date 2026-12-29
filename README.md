@@ -152,3 +152,8 @@ viewer exports a self-contained zip first and substitutes `{artifactId}`,
 `{artifactKey}`, `{artifactTitle}`, and `{artifactZip}` into the configured
 command. Add your service's URL prefix to `artifactUrlPrefixes` to discover
 published artifacts automatically. `config/local.example.json` shows both settings.
+
+## License
+
+Boardino is licensed under the [Apache License, Version 2.0](LICENSE).
+The bundled Herdr tab bar and icon notices are in [mods/boardino-tabs](mods/boardino-tabs).
