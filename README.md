@@ -2,7 +2,24 @@
 
 The local Herdr Jira board package.
 
-![Boardino in Herdr with an agent chat, Jira details, and the board strip](docs/boardino.png)
+<table>
+  <tr>
+    <td colspan="2" align="center">
+      <a href="docs/boardino.png"><img src="docs/boardino.png" alt="Boardino in Herdr with an agent chat, Jira details, and the board strip" width="840"></a>
+      <br><strong>Boardino workspace with sample data</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top">
+      <a href="docs/boardino-agent-picker.png"><img src="docs/boardino-agent-picker.png" alt="Agent picker above the agent count, with live session names and statuses" width="410"></a>
+      <br><strong>Agent picker</strong>
+    </td>
+    <td align="center" valign="top">
+      <a href="docs/boardino-search.png"><img src="docs/boardino-search.png" alt="Global search results with an arrow from the popup to the magnifying glass" width="410"></a>
+      <br><strong>Global search</strong>
+    </td>
+  </tr>
+</table>
 
 ## Requirements
 
@@ -116,16 +133,12 @@ conversation.
 Close a chat tab with **×** and reopen it from **Agent Chats**. Click the agent
 count in the footer to search and switch between running agents.
 
-![Agent picker hovering above the agent count, with live session names and statuses](docs/boardino-agent-picker.png)
-
 The magnifying glass next to the agent count searches recent saved Claude Code
 and Codex conversations, Jira issues, and local task titles. Enter a query and
 press Enter or click **Search**. Toggle **Regex** to use a case-insensitive pattern.
 Use **All**, **Chats**, **Epics**, **Tickets**, and **Tasks** to filter results.
 Text queries use Jira's search index. Jira regex checks keys, titles, and
 descriptions on up to 100 recently updated issues.
-
-![Global search results with an arrow pointing to the magnifying glass beside the agent count](docs/boardino-search.png)
 
 ```sh
 ~/.config/boardino/bin/boardino artifact create \
