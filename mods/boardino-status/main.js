@@ -1,8 +1,10 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { agents, closeOverlay, focused, keys, openOverlay, props, run, setShared, shared, spaces, terminals, theme } from "herdr";
+import { agents, closeOverlay, exec, focused, home, keys, openOverlay, panes, props, run, setShared, shared, spaces, terminals, theme } from "herdr";
 
 const CHAT_SURFACES = ["boardino.nativeChat", "boardino.jiraChat"];
+const SEARCH_TYPES = [["Chat", "Chats"], ["Epic", "Epics"], ["Ticket", "Tickets"], ["Task", "Tasks"]];
+const BIN = () => `${home()}/.config/boardino/bin/boardino`;
 
 function choices() {
   const rows = new Map(agents().map((agent) => [agent.address, {
@@ -24,12 +26,153 @@ function choices() {
 export default class BoardinoStatus extends View {
   init(_props, cx) {
     this.p = props() ?? {};
+    if (this.p.search) {
+      this.input = InputState.new({ placeholder: "Search chats and work items…" });
+      this.input.on("submit", (_e, cx) => this.search(cx));
+      this.input.focus();
+      this.searchTypes = new Set(SEARCH_TYPES.map(([kind]) => kind));
+      this.regex = false;
+      this.searchRun = 0;
+      this.searchRows = [];
+      this.searchErrors = [];
+      this.searchPending = 0;
+      return;
+    }
     if (!this.p.switcher) return;
     this.query = "";
     this.input = InputState.new({ placeholder: "Find an agent…" });
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); cx.notify(); });
     this.input.on("submit", () => this.go(this.filtered()[0]));
     this.input.focus();
+  }
+
+  search(cx) {
+    const query = this.input.value().trim();
+    const generation = ++this.searchRun;
+    this.searchRows = [];
+    this.searchErrors = [];
+    this.searchPending = 0;
+    this.searched = Boolean(query);
+    if (!query || query.length > 256) {
+      if (query) this.searchErrors.push("Searches can contain up to 256 characters.");
+      cx.notify();
+      return;
+    }
+    const regex = this.regex;
+    const options = ["search", `--body=${query}`, ...(regex ? ["--regex"] : [])];
+    const tasks = [];
+    let taskBytes = 0;
+    for (const board of shared("boardino.localBoards")?.boards ?? []) {
+      for (const card of board.cards ?? []) {
+        const task = { id: card.key, title: card.title, boardId: board.id, boardName: board.name };
+        taskBytes += JSON.stringify(task).length;
+        if (taskBytes > 6000) break;
+        tasks.push(task);
+      }
+      if (taskBytes > 6000) break;
+    }
+    this.searchPending = 2;
+    this.lastRegex = regex;
+    cx.notify();
+    for (const [source, label] of [["chats", "Local search"], ["jira", "Jira search"]]) {
+      cx.spawn(async (cx) => {
+        try {
+          const args = [...options, "--search-source", source];
+          if (source === "chats") args.push("--local-tasks", JSON.stringify(tasks));
+          const result = await exec(BIN(), args, { timeout: 26000 });
+          if (generation !== this.searchRun) return;
+          if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
+          this.searchRows.push(...JSON.parse(result.stdout));
+        } catch (error) {
+          if (generation === this.searchRun) this.searchErrors.push(`${label}: ${error.message ?? error}`);
+        } finally {
+          if (generation === this.searchRun) {
+            this.searchPending -= 1;
+            cx.notify();
+          }
+        }
+      });
+    }
+  }
+
+  openSearchResult(row) {
+    const active = spaces().find((space) => space.active);
+    if (row.kind === "Chat" && !active) return;
+    closeOverlay(this.p.overlay);
+    if (row.boardId) {
+      setShared("jira.board", row.boardId);
+      openOverlay({ mod: "boardino-board-strip", kind: "dialog", width: 360,
+        props: { boardinoAction: "edit-card", boardId: row.boardId, cardKey: row.id, title: row.title } });
+      return;
+    }
+    if (row.kind !== "Chat") {
+      setShared("boardino.githubIssue", null);
+      const side = shared("boardino.jiraChat");
+      if (side?.key === row.key) setShared("boardino.jiraChat", { ...side, visible: false });
+      setShared("jira.issue", { key: row.key, title: row.title, url: row.url });
+      run("layout.select", { stack: "panel-body", child: "boardino-issue" });
+      run("layout.show", { id: "panel" });
+      return;
+    }
+    if (row.record) {
+      const record = row.record;
+      const name = `${record.key} Dashboard`;
+      const dashboardTabs = new Set(panes().filter((pane) => pane.mod === "boardino-dashboard").map((pane) => pane.tab));
+      const tab = active.tabs.find((tab) => tab.name === name && dashboardTabs.has(tab.id))
+        ?? spaces().flatMap((space) => space.tabs).find((tab) => tab.name === name && dashboardTabs.has(tab.id));
+      setShared("boardino.quickChat", { key: record.key, tab: tab?.id ?? "", surface: "dashboard",
+        expires: Date.now() + 15000, chat: { record, name: record.name, agentKey: record.agentKey } });
+      if (tab) run("tab.select", { id: tab.id });
+      else run("tab.new", { space: active.id, name, mod: "boardino-dashboard", props: { key: record.key } });
+      return;
+    }
+    const argv = row.agent === "Codex" ? ["codex", "resume", row.id] : ["claude", "--resume", row.id];
+    run("tab.new", { name: row.title, argv });
+  }
+
+  searchDialog(t) {
+    const rows = this.searchRows.filter((row) => this.searchTypes.has(row.kind));
+    const all = this.searchTypes.size === SEARCH_TYPES.length;
+    const toggle = (id, label, selected, action) =>
+      h_flex().id(id).h(25).px(8).rounded(5).items_center().cursor_pointer()
+        .bg(selected ? t.selected : t.background).text_color(selected ? t.foreground : t.muted)
+        .hover((el) => el.bg(t.hover)).on_click(action).child(label);
+    return v_flex().size_full().min_h(0).p(12).gap(8).bg(t.popover).text_color(t.foreground).text_size(12)
+      .child(h_flex().gap(6).items_center()
+        .child(Input.new(this.input).flex_1().min_w(0).h(32).px(8).rounded(6).border_1().border_color(t.input).bg(t.background))
+        .child(toggle("boardino-search-regex", ".* Regex", this.regex, (_e, cx) => {
+          this.regex = !this.regex;
+          if (this.searched) this.search(cx);
+          else cx.notify();
+        }))
+        .child(toggle("boardino-search-submit", "Search", false, (_e, cx) => this.search(cx))))
+      .child(h_flex().gap(5).items_center()
+        .child(toggle("boardino-search-all", all ? "✓ All" : "All", all, (_e, cx) => {
+          this.searchTypes = new Set(all ? [] : SEARCH_TYPES.map(([kind]) => kind));
+          cx.notify();
+        }))
+        .children(SEARCH_TYPES.map(([kind, label]) => {
+          const selected = this.searchTypes.has(kind);
+          return toggle(`boardino-search-filter-${kind}`, selected ? `✓ ${label}` : label, selected, (_e, cx) => {
+            if (selected) this.searchTypes.delete(kind);
+            else this.searchTypes.add(kind);
+            cx.notify();
+          });
+        })))
+      .when(this.lastRegex && this.searched, (el) => el.child(div().text_size(10).text_color(t.dim)
+        .child("Jira regex searches titles and descriptions on the 100 most recently updated issues.")))
+      .children(this.searchErrors.map((error) => div().text_size(11).text_color(t.blocked).whitespace_normal().child(error)))
+      .child(v_flex().flex_1().min_h(0).gap(3).overflow_y_scrollbar()
+        .when(!rows.length, (el) => el.child(div().p(8).text_size(11).text_color(t.dim)
+          .child(this.searchPending ? "Searching…" : !this.searched ? "Enter a word, phrase, or regex." : "No matching results")))
+        .children(rows.map((row) => v_flex().id(`boardino-search-result-${row.kind}-${row.id}`).p(8).gap(3)
+          .flex_none().rounded(6).hover((el) => el.bg(t.hover)).cursor_pointer().on_click(() => this.openSearchResult(row))
+          .child(h_flex().gap(7).items_center()
+            .child(div().px(5).rounded(3).bg(t.raised).text_size(10).text_color(t.accent).child(row.kind))
+            .child(div().flex_1().min_w(0).truncate().child(row.key ? `${row.key} · ${row.title}` : row.title))
+            .when(Boolean(row.agent || row.boardName), (el) => el.child(div().text_size(10).text_color(t.dim).child(row.agent || row.boardName))))
+          .child(div().text_size(11).text_color(t.muted).truncate().child(row.snippet))))
+        .when(rows.length > 0 && this.searchPending > 0, (el) => el.child(div().p(8).text_size(11).text_color(t.dim).child("Searching…"))));
   }
 
   filtered() {
@@ -74,6 +217,7 @@ export default class BoardinoStatus extends View {
 
   render() {
     const t = theme();
+    if (this.p.search) return this.searchDialog(t);
     if (this.p.switcher) return this.switcher(t);
     const space = spaces().find((item) => item.active);
     const list = choices();
@@ -89,6 +233,10 @@ export default class BoardinoStatus extends View {
           .on_click(() => openOverlay({ mod: "boardino-status", kind: "popup", width: 340, height: 332, props: { switcher: true } })))
         .child(div().size(6).rounded(3).bg(t.dim)).child(`${list.length} ${list.length === 1 ? "agent" : "agents"}`)
         .when(needs > 0, (el) => el.child(div().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`))))
+      .child(div().id("boardino-global-search").size(22).flex().items_center().justify_center().rounded(4)
+        .cursor_pointer().hover((el) => el.bg(t.hover)).tooltip("Global search")
+        .on_click(() => openOverlay({ mod: "boardino-status", kind: "dialog", width: 640, height: 460, props: { search: true } }))
+        .child(svg("mods/workspace-chrome/search.svg").size(13)))
       .child(div().flex_1())
       .child(div().id("palette").text_color(t.dim).on_click(() => run("app.palette")).child(shortcut ? `${shortcut}  commands` : "commands"));
   }

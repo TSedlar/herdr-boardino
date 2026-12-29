@@ -5,6 +5,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -19,6 +20,7 @@ from boardino_discovery import HTML_SUFFIXES, Discovery
 from boardino_draft import prefill_draft
 from boardino_github import pull_requests
 from boardino_render import render
+from boardino_search import matcher, search_chats, search_jira, snippet
 
 BOARDINO_CONFIG = Path.home() / ".config/boardino"
 STATE = BOARDINO_CONFIG / "data"
@@ -493,7 +495,7 @@ def artifact_delete(artifact_id):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("boards", "sync", "hydrate", "view", "prs", "transition", "comment", "artifact", "chat", "local"))
+    parser.add_argument("command", choices=("boards", "sync", "hydrate", "view", "prs", "search", "transition", "comment", "artifact", "chat", "local"))
     parser.add_argument("artifact_action", nargs="?", choices=("list", "get", "create", "update", "export", "delete", "discover", "render", "draft"))
     parser.add_argument("--board")
     parser.add_argument("--key")
@@ -516,8 +518,35 @@ def main():
     parser.add_argument("--width", type=int, default=1100)
     parser.add_argument("--scheme", choices=("light", "dark"), default="dark")
     parser.add_argument("--keys")
+    parser.add_argument("--search-source", choices=("chats", "jira"))
+    parser.add_argument("--local-tasks", default="[]")
+    parser.add_argument("--regex", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    if args.command == "search":
+        query = (args.body or "").strip()
+        try:
+            pattern = matcher(query, args.regex)
+            if args.search_source == "chats":
+                rows = search_chats(Path.home(), pattern, read_chats())
+                for task in json.loads(args.local_tasks):
+                    if (hit := snippet(pattern, f"{task['title']} {task['boardName']}")) is not None:
+                        rows.append({**task, "kind": "Task", "snippet": hit})
+            elif args.search_source == "jira":
+                _, boards = read_config()
+                board_urls = {board.get("project"): board.get("url") for board in boards if board.get("url")}
+
+                def result_url(issue):
+                    key = issue["key"]
+                    return jira_url(key, issue.get("self"), board_urls.get(key.rsplit("-", 1)[0]), *board_urls.values())
+
+                rows = search_jira(query, args.regex, pattern, acli, result_url)
+            else:
+                raise ValueError("Choose a chat or Jira search source.")
+            print(json.dumps(rows))
+        except (RuntimeError, OSError, ValueError, re.error, subprocess.SubprocessError) as exc:
+            fail(str(exc))
+        return
     if args.command == "prs":
         try:
             print(json.dumps(pull_requests(args.key, lambda key: acli(

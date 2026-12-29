@@ -114,6 +114,13 @@ conversation.
 Close a chat tab with **×** and reopen it from **Agent Chats**. Click the agent
 count in the footer to search and switch between running agents.
 
+The magnifying glass next to the agent count searches recent saved Claude Code
+and Codex conversations, Jira issues, and local task titles. Enter a query and
+press Enter or click **Search**. Toggle **Regex** to use a case-insensitive pattern.
+Use **All**, **Chats**, **Epics**, **Tickets**, and **Tasks** to filter results.
+Text queries use Jira's search index. Jira regex checks keys, titles, and
+descriptions on up to 100 recently updated issues.
+
 ```sh
 ~/.config/boardino/bin/boardino artifact create \
   --key DOC-123 --kind document --title "Design notes" \
