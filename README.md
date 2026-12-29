@@ -6,7 +6,7 @@ The local Herdr Jira board package.
   <tr>
     <td colspan="2" align="center">
       <a href="docs/boardino.png"><img src="docs/boardino.png" alt="Boardino in Herdr with an agent chat, Jira details, and the board strip" width="840"></a>
-      <br><strong>Boardino workspace with sample data</strong>
+      <br><strong>Boardino workspace</strong>
     </td>
   </tr>
   <tr>
