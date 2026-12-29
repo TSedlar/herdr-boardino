@@ -12,6 +12,8 @@ const OPEN_ARTIFACTS = "boardino.openArtifacts";
 const ARTIFACT_SECTION = "artifact:";
 const RIGHT_CHATS = "boardino.rightChats";
 const QUICK_CHAT = "boardino.quickChat";
+const QUICK_CHAT_DESTINATION = "boardino.quickChatDestination";
+const QUICK_CHAT_LABELS = { jira: "Open to the side", dashboard: "Open in Dashboard" };
 const CLOSED_CHATS = "boardino.closedChatTabs";
 const CHAT_SURFACES = { dashboard: "boardino.nativeChat", jira: "boardino.jiraChat" };
 const CHAT_REQUESTS = { dashboard: "boardino.chatRequest", jira: "boardino.jiraChatRequest" };
@@ -162,7 +164,8 @@ export default class JiraDashboard extends View {
     this.agents = (shared("new-menu.agents")?.[machine ?? ""] ?? []).filter((agent) => agent.installed);
     this.loading = !this.data;
     if (this.p.quickChatMenu) {
-      this.quickChatSurface = this.p.choosePlacement ? null : "jira";
+      this.quickChatSurface = shared(QUICK_CHAT_DESTINATION) === "dashboard" ? "dashboard" : "jira";
+      this.quickChatDropdown = false;
       this.loadChats(cx);
       cx.spawn(async (cx) => {
         try {
@@ -247,15 +250,6 @@ export default class JiraDashboard extends View {
   }
 
   quickChatMenu(t) {
-    if (!this.quickChatSurface) {
-      const place = (surface) => (_event, cx) => {
-        this.quickChatSurface = surface;
-        cx.notify();
-      };
-      return v_flex().w_full().p(5).gap(4).bg(t.popover)
-        .child(this.button(t, "chat-open-side", "Open to the side", place("jira")))
-        .child(this.button(t, "chat-open-dashboard", "Open in Dashboard", place("dashboard")));
-    }
     const { activeChats } = this.chats();
     const chatButtons = activeChats.filter((chat) => chat.record).map((chat) => (
       this.button(t, `quick-chat-${this.chatId(chat)}`, chat.name,
@@ -263,7 +257,27 @@ export default class JiraDashboard extends View {
     ));
     const agentButtons = this.agents.map((agent) => this.agentButton(t, agent, () => this.queueQuickChat({ agent })));
     return v_flex().w_full().p(8).gap(7).bg(t.popover)
-      .child(div().text_size(12).font_semibold().text_color(t.foreground).child(`${this.key} chats`))
+      .child(h_flex().gap(8).items_center().justify_between()
+        .child(div().text_size(12).font_semibold().text_color(t.foreground).child(`${this.key} chats`))
+        .child(h_flex().id("quick-chat-destination").h(26).px(8).gap(6).items_center().rounded(6)
+          .bg(t.raised).text_size(11).text_color(t.foreground).cursor_pointer().hover((el) => el.bg(t.hover))
+          .on_click((_event, cx) => { this.quickChatDropdown = !this.quickChatDropdown; cx.notify(); })
+          .child(QUICK_CHAT_LABELS[this.quickChatSurface])
+          .child(svg("mods/workspace-chrome/chevron-down.svg").size(11).text_color(t.muted))))
+      .when(this.quickChatDropdown, (el) => el.child(v_flex().w(152).ml_auto().p(3).gap(2)
+        .rounded(6).border_1().border_color(t.border).bg(t.raised)
+        .children(Object.entries(QUICK_CHAT_LABELS).map(([surface, label]) =>
+          h_flex().id(`quick-chat-to-${surface}`).h(26).px(6).gap(6).items_center().rounded(4)
+            .text_size(11).text_color(t.foreground).cursor_pointer().hover((row) => row.bg(t.hover))
+            .on_click((_event, cx) => {
+              this.quickChatSurface = surface;
+              this.quickChatDropdown = false;
+              setShared(QUICK_CHAT_DESTINATION, surface);
+              cx.notify();
+            })
+            .child(div().size(12).flex_none().when(surface === this.quickChatSurface, (check) =>
+              check.child(svg("mods/workspace-chrome/check.svg").size(12).text_color(t.accent))))
+            .child(label)))))
       .child(v_flex().min_h(0).max_h(190).gap(4).overflow_y_scrollbar()
         .when(this.chatLoading && !chatButtons.length, (el) => el.child(div().text_size(11).text_color(t.dim).child("Loading chats…")))
         .children(chatButtons))

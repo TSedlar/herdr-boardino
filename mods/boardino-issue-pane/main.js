@@ -156,19 +156,18 @@ export default class JiraIssuePane extends View {
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(onClick).child(label);
   }
 
-  headerAction(t, id, label, onClick, icon, onMenu) {
+  headerAction(t, id, label, onClick, icon) {
     return h_flex().id(id).h(31).px(6).gap(5).items_center().flex_none().rounded(6)
       .text_size(11.5).text_color(t.muted).cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(onClick)
-      .when(Boolean(onMenu), (el) => el.on_mouse_down("right", onMenu))
       .when(Boolean(icon), (el) => el.child(svg(icon).size(13).flex_none().text_color(t.accent)))
       .child(label);
   }
 
-  openChat(key, title, choosePlacement = false) {
+  openChat(key, title) {
     openOverlay({
-      mod: "boardino-dashboard", kind: "popup", width: choosePlacement ? 240 : 320,
-      props: { key, title, nativeRail: true, quickChatMenu: true, choosePlacement },
+      mod: "boardino-dashboard", kind: "popup", width: 320,
+      props: { key, title, nativeRail: true, quickChatMenu: true },
     });
   }
 
@@ -235,11 +234,7 @@ export default class JiraIssuePane extends View {
             .child(div().text_size(10.5).text_color(t.dim).child(d.key ?? key))))
         .child(h_flex().ml_auto().gap(3).items_center().flex_none()
           .child(this.headerAction(t, "boardino-dashboard", "Open Dashboard", () => this.openDashboard(), "mods/strip-tabs/square-kanban.svg"))
-          .child(this.headerAction(t, "boardino-issue-chat", "Chat", () => this.openChat(key, title), "mods/workspace-chrome/terminal.svg",
-            (_event, cx) => {
-              cx.stop_propagation();
-              this.openChat(key, title, true);
-            }))
+          .child(this.headerAction(t, "boardino-issue-chat", "Chat", () => this.openChat(key, title), "mods/workspace-chrome/terminal.svg"))
           .child(this.headerAction(t, "jira-open", "Open in Jira ↗", () => exec("open", [url])))
           .child(this.button(t, "jira-close", "×", () => this.close()))))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar().mode("always").px(14).py(16).gap(14)
