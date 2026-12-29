@@ -2,6 +2,17 @@
 
 When asked to put `TSedlar/herdr-boardino` into someone's Herdr files, install this package on the machine running the Herdr desktop app. A request sent from a phone can target the existing desktop host if the agent has access to it. The package does not need to be installed in the phone's files.
 
+## Rules for repository changes
+
+- Never hardcode machine-specific paths, home directories, usernames, drive
+  letters, or install locations. Resolve paths from the runtime home, app
+  configuration, relative package paths, or explicit environment overrides.
+- Never commit sensitive data. Keep company-specific configuration, private
+  hostnames and repository names, internal identifiers (including Jira account,
+  board, project, queue, and issue IDs), credentials, and private work content in
+  local configuration or data outside Git. Use fictional values in examples,
+  fixtures, screenshots, captions, and commit messages.
+
 ## Find the host and its configuration
 
 1. Use an authenticated checkout of the private `TSedlar/herdr-boardino` repository. Confirm which Herdr desktop instance the user wants to change.
