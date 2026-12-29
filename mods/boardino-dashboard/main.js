@@ -13,6 +13,7 @@ const ARTIFACT_SECTION = "artifact:";
 const RIGHT_CHATS = "boardino.rightChats";
 const QUICK_CHAT = "boardino.quickChat";
 const QUICK_CHAT_DESTINATION = "boardino.quickChatDestination";
+const QUICK_CHAT_SWITCH_DASHBOARD = "boardino.quickChatSwitchDashboard";
 const QUICK_CHAT_LABELS = { jira: "Open to the side", dashboard: "Open in Dashboard" };
 const CLOSED_CHATS = "boardino.closedChatTabs";
 const CHAT_SURFACES = { dashboard: "boardino.nativeChat", jira: "boardino.jiraChat" };
@@ -165,6 +166,9 @@ export default class JiraDashboard extends View {
     this.loading = !this.data;
     if (this.p.quickChatMenu) {
       this.quickChatSurface = shared(QUICK_CHAT_DESTINATION) === "dashboard" ? "dashboard" : "jira";
+      this.quickChatSwitchDashboard = shared(QUICK_CHAT_SWITCH_DASHBOARD) === true;
+      this.quickChatOwner = spaces().find((space) => space.active)?.tabs.find((tab) => tab.active)?.id;
+      this.quickChatBusy = false;
       this.quickChatDropdown = false;
       this.loadChats(cx);
       cx.spawn(async (cx) => {
@@ -206,12 +210,22 @@ export default class JiraDashboard extends View {
     const space = spaces().find((item) => item.active);
     const tab = space?.tabs.find((item) => item.active);
     if (!tab) return null;
+    if (this.p.quickChatMenu) return tab.id === this.quickChatOwner ? tab : null;
     if (this.p.nativeRail) return tab.id === this.p.ownerTab ? tab : null;
     const pane = panes().find((item) => item.tab === tab.id && item.mod === "boardino-dashboard");
     return pane && (!this.p.pane || pane.pane === this.p.pane) ? tab : null;
   }
 
-  queueQuickChat(choice) {
+  queueQuickChat(choice, cx, surface = this.quickChatSurface ?? "jira") {
+    if (this.p.quickChatMenu && surface === "jira" && !this.quickChatSwitchDashboard) {
+      if (this.quickChatBusy || !this.activeDashboardTab()) return;
+      this.quickChatBusy = true;
+      this.notice = null;
+      cx.notify();
+      if (choice.chat) this.showChatTerminal(choice.chat, cx, "jira");
+      else if (choice.agent) this.newChat(choice.agent, cx, "jira");
+      return;
+    }
     const allSpaces = spaces();
     const active = allSpaces.find((space) => space.active);
     if (!active) return;
@@ -220,7 +234,7 @@ export default class JiraDashboard extends View {
     const findDashboard = (space) => space.tabs.find((tab) => tab.name === name && dashboardTabs.has(tab.id));
     const existing = findDashboard(active) ?? allSpaces.map(findDashboard).find(Boolean);
     if (this.p.overlay) closeOverlay(this.p.overlay);
-    setShared(QUICK_CHAT, { ...choice, surface: this.quickChatSurface ?? "jira", key: this.key, tab: existing?.id ?? "", expires: Date.now() + 15000 });
+    setShared(QUICK_CHAT, { ...choice, surface, key: this.key, tab: existing?.id ?? "", expires: Date.now() + 15000 });
     if (existing) run("tab.select", { id: existing.id });
     else run("tab.new", { space: active.id, name, mod: "boardino-dashboard", props: { key: this.key, title: this.p.title ?? this.key } });
   }
@@ -253,9 +267,9 @@ export default class JiraDashboard extends View {
     const { activeChats } = this.chats();
     const chatButtons = activeChats.filter((chat) => chat.record).map((chat) => (
       this.button(t, `quick-chat-${this.chatId(chat)}`, chat.name,
-        () => this.queueQuickChat({ chat: { name: chat.name, agentKey: chat.agentKey, record: chat.record } }))
+        (_event, cx) => this.queueQuickChat({ chat: { name: chat.name, agentKey: chat.agentKey, record: chat.record } }, cx))
     ));
-    const agentButtons = this.agents.map((agent) => this.agentButton(t, agent, () => this.queueQuickChat({ agent })));
+    const agentButtons = this.agents.map((agent) => this.agentButton(t, agent, (_event, cx) => this.queueQuickChat({ agent }, cx)));
     return v_flex().w_full().p(8).gap(7).bg(t.popover)
       .child(h_flex().gap(8).items_center().justify_between()
         .child(div().text_size(12).font_semibold().text_color(t.foreground).child(`${this.key} chats`))
@@ -278,13 +292,27 @@ export default class JiraDashboard extends View {
             .child(div().size(12).flex_none().when(surface === this.quickChatSurface, (check) =>
               check.child(svg("mods/workspace-chrome/check.svg").size(12).text_color(t.accent))))
             .child(label)))))
+      .when(this.quickChatSurface === "jira", (el) => el.child(
+        h_flex().id("quick-chat-switch-dashboard").gap(6).px(3).h(22).items_center()
+          .text_size(11).text_color(t.muted).cursor_pointer().hover((row) => row.text_color(t.foreground))
+          .on_click((_event, cx) => {
+            this.quickChatSwitchDashboard = !this.quickChatSwitchDashboard;
+            setShared(QUICK_CHAT_SWITCH_DASHBOARD, this.quickChatSwitchDashboard);
+            cx.notify();
+          })
+          .child(h_flex().size(13).items_center().justify_center().rounded(3).border_1().border_color(t.input)
+            .when(this.quickChatSwitchDashboard, (check) =>
+              check.child(svg("mods/workspace-chrome/check.svg").size(11).text_color(t.accent))))
+          .child("Switch to dashboard")))
       .child(v_flex().min_h(0).max_h(190).gap(4).overflow_y_scrollbar()
         .when(this.chatLoading && !chatButtons.length, (el) => el.child(div().text_size(11).text_color(t.dim).child("Loading chats…")))
         .children(chatButtons))
       .when(Boolean(agentButtons.length), (el) => el
         .child(div().text_size(11).text_color(t.muted).child("New chat"))
         .child(h_flex().gap(5).flex_wrap().children(agentButtons)))
-      .when(Boolean(this.notice), (el) => el.child(div().text_size(11).text_color(t.blocked).child(this.notice)));
+      .when(this.quickChatBusy, (el) => el.child(div().text_size(11).text_color(t.dim).child("Opening chat…")))
+      .when(Boolean(this.notice ?? this.chatTerminalError), (el) =>
+        el.child(div().text_size(11).text_color(t.blocked).child(this.notice ?? this.chatTerminalError)));
   }
 
   load(cx) {
@@ -712,10 +740,10 @@ export default class JiraDashboard extends View {
           setShared(CLOSED_CHATS, closed);
         }
       }
-      if (source?.tab === tab && source.chatId === chatId) {
+      if (source?.key === this.key && source.chatId === chatId) {
         setShared(sourceKey, null);
         if (surface === "jira") {
-          setShared("boardino.dashboardReturn", { tab, sectionId: "overview", token: Date.now() });
+          setShared("boardino.dashboardReturn", { tab: source.tab, sectionId: "overview", token: Date.now() });
         }
       }
       if (surface === "jira") {
@@ -728,7 +756,7 @@ export default class JiraDashboard extends View {
       }
       setShared(targetKey, { tab, key: this.key, title: this.p.title ?? this.key,
         chatId, address, chatName: chat.name, agentKey: chat.agentKey ?? "" });
-      if (this.p.chatMenu) closeOverlay(this.p.overlay);
+      if (this.p.chatMenu || this.p.quickChatMenu) closeOverlay(this.p.overlay);
     };
     const token = `${tab}:${chatId}:${Date.now()}`;
     setShared(requestKey, { tab, chatId, token });
@@ -768,7 +796,7 @@ export default class JiraDashboard extends View {
     cx.spawn(async (cx) => {
       try {
         const address = await pending;
-        if (shared(requestKey)?.token !== token) return;
+        if (shared(requestKey)?.token !== token || (this.p.quickChatMenu && this.activeDashboardTab()?.id !== tab)) return;
         resolvedChatTerminals.set(launchKey, address);
         const current = shared(targetKey);
         if (!moveTo && this.p.nativeRail && current?.tab === tab && current.chatId === chatId && current.address === address && current.visible !== false) {
@@ -782,6 +810,7 @@ export default class JiraDashboard extends View {
           if (this.p.nativeRail || surface === "jira") notify({ title: "Could not open chat", body: this.chatTerminalError, level: "error" });
         }
       } finally {
+        if (this.p.quickChatMenu) this.quickChatBusy = false;
         if (shared(requestKey)?.token === token) setShared(requestKey, null);
         if (pendingChatTerminals.get(launchKey) === pending) pendingChatTerminals.delete(launchKey);
         cx.notify();
@@ -821,6 +850,7 @@ export default class JiraDashboard extends View {
         this.discoverChatSession(record, Date.now(), cx);
       } catch (e) {
         this.notice = String(e?.message ?? e) || "Could not create chat record";
+        if (this.p.quickChatMenu) this.quickChatBusy = false;
       }
       cx.notify();
     });
@@ -1227,7 +1257,9 @@ export default class JiraDashboard extends View {
       const to = surface === "jira" ? "dashboard" : "jira";
       return v_flex().w_full().p(5).bg(t.popover)
         .child(this.button(t, "move-chat-tab", to === "jira" ? "Move to Jira pane" : "Move to dashboard",
-          (_event, clickCx) => this.showChatTerminal(chat, clickCx, to)));
+          (_event, clickCx) => to === "dashboard"
+            ? this.queueQuickChat({ chat }, clickCx, "dashboard")
+            : this.showChatTerminal(chat, clickCx, to)));
     }
     if (this.p.nativeRail) {
       const { activeChats, archivedChats } = this.chats();
