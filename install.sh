@@ -53,6 +53,7 @@ cp "$PACKAGE_DIR/layouts/boardino.json" "$APP_CONFIG/layouts/boardino.json"
 cp -R "$PACKAGE_DIR/mods/boardino-board-strip" "$APP_CONFIG/mods/"
 cp -R "$PACKAGE_DIR/mods/boardino-issue-pane" "$APP_CONFIG/mods/"
 cp -R "$PACKAGE_DIR/mods/boardino-dashboard" "$APP_CONFIG/mods/"
+cp -R "$PACKAGE_DIR/mods/boardino-tabs" "$APP_CONFIG/mods/"
 # Herdr watches for new mod scripts, so install the no-auto-placement manifest first.
 mkdir -p "$APP_CONFIG/mods/boardino-status"
 cp "$PACKAGE_DIR/mods/boardino-status/mod.json" "$APP_CONFIG/mods/boardino-status/mod.json"

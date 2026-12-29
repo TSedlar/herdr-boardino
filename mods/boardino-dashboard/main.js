@@ -503,7 +503,7 @@ export default class JiraDashboard extends View {
     const pending = shared(CHAT_REQUESTS[surface]);
     const owner = this.activeDashboardTab()?.id;
     const tabs = jira
-      ? [this.workspaceTab(t, "jira", "Jira", !this.p.chatId && !this.p.githubActive, svg("mods/strip-tabs/square-kanban.svg").size(13).text_color(t.accent),
+      ? [this.workspaceTab(t, "jira", "Jira", !this.p.chatId && !this.p.githubActive, svg("mods/boardino-tabs/square-kanban.svg").size(13).text_color(t.accent),
         () => {
           setShared(GITHUB_ISSUE, null);
           setShared("boardino.jiraChatRequest", null);
@@ -517,7 +517,7 @@ export default class JiraDashboard extends View {
             if (current?.tab === this.p.ownerTab) setShared(CHAT_SURFACES.jira, { ...current, visible: false });
             setShared(GITHUB_ISSUE, this.key);
           })]
-      : [this.workspaceTab(t, "overview", `${this.key} Dashboard`, this.sectionId === "overview", svg("mods/strip-tabs/square-kanban.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("overview", clickCx))];
+      : [this.workspaceTab(t, "overview", `${this.key} Dashboard`, this.sectionId === "overview", svg("mods/boardino-tabs/square-kanban.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("overview", clickCx))];
     if (!jira) {
       tabs.push(this.workspaceTab(t, "artifacts", `${this.key} Artifacts`, this.sectionId === "artifacts", svg("mods/workspace-chrome/file-text.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("artifacts", clickCx)));
       tabs.push(...this.openArtifacts().map(({ id, title }) => this.workspaceTab(t, `artifact-${id}`, title, this.sectionId === ARTIFACT_SECTION + id, svg("mods/workspace-chrome/file-text.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection(ARTIFACT_SECTION + id, clickCx), (_e, clickCx) => this.closeArtifact(id, clickCx))));
@@ -1365,7 +1365,7 @@ export default class JiraDashboard extends View {
     const assigneeName = fields.assignee?.displayName ?? "Unassigned";
     const { activeChats, archivedChats } = chatLists;
     const header = h_flex().h(48).px(18).gap(10).items_center().flex_none().border_b(1).border_color(t.border)
-      .child(svg("mods/strip-tabs/square-kanban.svg").size(15).text_color(t.accent))
+      .child(svg("mods/boardino-tabs/square-kanban.svg").size(15).text_color(t.accent))
       .child(v_flex().flex_1().min_w(0)
         .child(div().text_size(10).font_semibold().text_color(t.muted).child("BOARDINO DASHBOARD"))
         .child(div().truncate().text_size(12.5).text_color(t.foreground).child(`${this.key} · ${title}`)))

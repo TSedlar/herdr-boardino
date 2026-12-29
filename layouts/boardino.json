@@ -56,7 +56,7 @@
           "id": "tabs",
           "type": "block",
           "content": {
-            "mod": "strip-tabs"
+            "mod": "boardino-tabs"
           },
           "size": {
             "px": 42

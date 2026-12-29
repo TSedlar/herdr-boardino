@@ -2,6 +2,8 @@
 
 The local Herdr Jira board package.
 
+![Boardino in Herdr with an agent chat, Jira details, and the board strip](docs/boardino.png)
+
 ## Requirements
 
 Install these on the host that runs Herdr commands. For Windows Herdr with WSL

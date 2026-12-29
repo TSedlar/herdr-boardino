@@ -636,7 +636,7 @@ export default class JiraBoardStrip extends View {
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("right", menu)
       .cursor_pointer().on_click(() => this.select(board, cx))
-      .child(svg("mods/strip-tabs/square-kanban.svg").size(13))
+      .child(svg("mods/boardino-tabs/square-kanban.svg").size(13))
       .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(labelColor).child(board.name))
       .child(div().text_size(9).text_color(t.dim).child(board.kind === "local" ? "LOCAL" : board.project ?? ""))
       .when(board.kind !== "local", (el) => el.child(h_flex().id(`jira-board-sync-${board.id}`).size(20).flex_none().items_center().justify_center().rounded(4)
