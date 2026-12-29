@@ -2,7 +2,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
-import { exec, home, shared, run, spaces, theme } from "herdr";
+import { exec, home, openOverlay, shared, run, spaces, theme } from "herdr";
 
 const BIN = () => `${home()}/.claude/herdr/bin/boardino`;
 const POLL_MS = 500;
@@ -217,6 +217,10 @@ export default class JiraIssuePane extends View {
           .child(div().text_size(10).font_semibold().text_color(t.muted).child("JIRA ITEM"))
           .child(div().text_size(10.5).text_color(t.dim).child(d.key ?? key)))
         .child(this.button(t, "boardino-dashboard", "Open Dashboard", () => this.openDashboard()))
+        .child(this.button(t, "boardino-issue-chat", "Chat", () => openOverlay({
+          mod: "boardino-dashboard", kind: "popup", width: 320,
+          props: { key, title, nativeRail: true, quickChatMenu: true },
+        })))
         .child(this.button(t, "jira-open", "Open in Jira", () => exec("open", [url])))
         .child(this.button(t, "jira-close", "×", () => this.close())))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar().mode("always").px(14).py(16).gap(14)

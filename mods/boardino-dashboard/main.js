@@ -337,6 +337,14 @@ export default class JiraDashboard extends View {
         const result = await exec(BIN(), ["chat", "list", "--key", this.key, "--json"], { timeout: 30000 });
         if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
         this.chatRecords = JSON.parse(result.stdout).chats ?? [];
+        if (this.p.quickChatMenu) {
+          const active = this.chatRecords.filter((record) => record.state !== "archived");
+          if (active.length === 1) {
+            const [record] = active;
+            this.queueSideChat({ chat: { record, name: record.name, agentKey: record.agentKey } });
+            return;
+          }
+        }
         const live = terminals().filter((item) => item.state === "live");
         const titles = {};
         for (const record of this.chatRecords) {
@@ -426,18 +434,6 @@ export default class JiraDashboard extends View {
           } });
         });
     }));
-    if (jira) {
-      tabs.push(this.workspaceTab(t, "quick-chat", "Chat", false, svg("mods/workspace-chrome/terminal.svg").size(13).flex_none().text_color(t.accent), () => {
-        const existing = this.chatRecords.filter((record) => record.state !== "archived");
-        if (!this.chatLoading && existing.length === 1) {
-          const record = existing[0];
-          this.queueSideChat({ chat: { record, name: record.name, agentKey: record.agentKey } });
-          return;
-        }
-        openOverlay({ mod: "boardino-dashboard", kind: "popup", width: 320,
-          props: { key: this.key, title: this.p.title ?? this.key, nativeRail: true, quickChatMenu: true } });
-      }));
-    }
     return h_flex().h(42).px(8).gap(4).items_center().flex_none().border_b(1).border_color(t.border)
       .overflow_x_scrollbar().mode("always").children(tabs);
   }
