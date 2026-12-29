@@ -389,7 +389,7 @@ def chat_create(key, name, agent_key, agent, task):
     return chat
 
 
-def chat_update(chat_id, state=None, resume_id=None):
+def chat_update(chat_id, state=None, resume_id=None, name=None):
     chats = read_chats()
     chat = next((c for c in chats if c.get("id") == chat_id), None)
     if not chat:
@@ -398,6 +398,13 @@ def chat_update(chat_id, state=None, resume_id=None):
         chat["state"] = state
     if resume_id:
         chat["resumeId"] = resume_id
+    if name is not None:
+        name = name.strip()
+        if not name:
+            raise RuntimeError("Enter a name for the dashboard session.")
+        if any(c["id"] != chat_id and c["key"] == chat["key"] and c["name"] == name for c in chats):
+            raise RuntimeError("A dashboard session already has that name.")
+        chat["name"] = name
     chat["updatedAt"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     write_chats(chats)
     return chat
@@ -607,7 +614,7 @@ def main():
             elif args.artifact_action == "create":
                 result = chat_create(args.key, args.name, args.agent_key, args.agent, args.body)
             elif args.artifact_action == "update":
-                result = chat_update(args.id, args.state, args.resume_id)
+                result = chat_update(args.id, args.state, args.resume_id, args.name)
             elif args.artifact_action == "discover":
                 result = chat_discover(args.agent_key, args.body, args.after_ms)
             elif args.artifact_action == "draft":

@@ -2,6 +2,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { agents, closeOverlay, exec, focused, home, keys, layout, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme } from "herdr";
 import { findNode, syncNativeChat } from "./chat-layout.js";
+import { initPaneMenu, renderPaneMenu } from "./pane-menu.js";
 
 const CHAT_SURFACES = ["boardino.nativeChat", "boardino.jiraChat"];
 const SEARCH_TYPES = [["Chat", "Chats"], ["Epic", "Epics"], ["Ticket", "Tickets"], ["Task", "Tasks"]];
@@ -32,6 +33,10 @@ function choices() {
 export default class BoardinoStatus extends View {
   init(_props, cx) {
     this.p = props() ?? {};
+    if (this.p.tab === "pane" || this.p.paneRename) {
+      initPaneMenu(this, cx);
+      return;
+    }
     if (this.p.search) {
       this.input = InputState.new({ placeholder: "Search chats and work items…" });
       this.input.on("submit", (_e, cx) => this.search(cx));
@@ -245,6 +250,7 @@ export default class BoardinoStatus extends View {
 
   render() {
     const t = theme();
+    if (this.p.tab === "pane" || this.p.paneRename) return renderPaneMenu(this, t);
     if (this.p.search) return this.searchDialog(t);
     if (this.p.switcher) return this.switcher(t);
     const strip = findNode(layout(), "strip");

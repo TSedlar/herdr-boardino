@@ -237,6 +237,7 @@
     "color": "border"
   },
   "titlebar": "none",
+  "terminal_menu": "boardino-status",
   "traffic_lights": [
     12,
     16

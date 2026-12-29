@@ -24,6 +24,7 @@ const RENDER_TIMEOUT_MS = 60000;
 const pendingChatTerminals = new Map();
 const resolvedChatTerminals = new Map();
 const recoveringRestoredChats = new Set();
+const DASHBOARD_TERMINAL = { key: "terminal", name: "Terminal" };
 const FALLBACK_AGENT_RUNS = {
   claude: ["claude"],
   codex: ["codex", "--no-daemon"],
@@ -142,6 +143,21 @@ export default class JiraDashboard extends View {
       return;
     }
     this.dashboardSpaceId = spaces().find((item) => item.active)?.id ?? null;
+    if (this.p.newSessionMenu) {
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      const machine = spaces().find((space) => space.id === this.dashboardSpaceId)?.machine;
+      this.agents = shared("new-menu.agents")?.[machine ?? ""] ?? [];
+      cx.spawn(async (cx) => {
+        try {
+          this.agents = await knownAgents({ on: machine });
+        } catch {
+          this.agentMenuError = true;
+        }
+        cx.notify();
+      });
+      return;
+    }
     if (this.p.chatMenu) {
       this.agents = (shared("new-menu.agents")?.[spaces().find((space) => space.active)?.machine ?? ""] ?? []);
       return;
@@ -168,6 +184,7 @@ export default class JiraDashboard extends View {
     this.artifactLoading = false;
     this.actionLoading = false;
     this.resumeDiscovering = new Set();
+    this.creatingChatNames = new Set();
     const machine = spaces().find((space) => space.id === this.dashboardSpaceId)?.machine;
     this.agents = (shared("new-menu.agents")?.[machine ?? ""] ?? []).filter((agent) => agent.installed);
     this.loading = !this.data;
@@ -265,9 +282,38 @@ export default class JiraDashboard extends View {
       }
       this.showChatTerminal(request.chat, cx, surface);
     } else if (request.agent) {
-      if (!this.agents.some((agent) => agent.key === request.agent.key)) this.agents.push(request.agent);
+      if (request.agent.key !== DASHBOARD_TERMINAL.key && !this.agents.some((agent) => agent.key === request.agent.key)) this.agents.push(request.agent);
       this.newChat(request.agent, cx, surface);
     }
+  }
+
+  dashboardSessionMenu(t) {
+    const installed = this.agents.filter((agent) => agent.installed);
+    const choose = (agent) => {
+      if (spaces().find((space) => space.active)?.tabs.find((tab) => tab.active)?.id !== this.p.ownerTab) return;
+      setShared(QUICK_CHAT, { agent, key: this.key, tab: this.p.ownerTab, surface: "dashboard", expires: Date.now() + 15000 });
+      closeOverlay(this.p.overlay);
+    };
+    const row = (agent, hint = "", enabled = true) => h_flex().id(`boardino-start-${agent.key}`)
+      .h(31).px(9).gap(10).items_center().rounded(6).flex_none().text_color(enabled ? t.foreground : t.dim)
+      .when(enabled, (el) => el.cursor_pointer().hover((item) => item.bg(t.selected)).on_click(() => choose(agent)))
+      .child(this.programIcon(agent, 14, enabled ? t.foreground : t.dim))
+      .child(div().flex_1().child(agent.name))
+      .child(div().text_size(11).text_color(t.dim).child(hint));
+    return v_flex().size_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
+      .track_focus(this.handle)
+      .on_key_down((event) => {
+        if (event.modifiers.control || event.modifiers.platform || event.modifiers.alt) return;
+        const agent = /^[1-9]$/.test(event.key) ? installed[Number(event.key) - 1] : null;
+        if (agent) choose(agent);
+      })
+      .child(row(DASHBOARD_TERMINAL))
+      .child(div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Start an agent"))
+      .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
+        .children(installed.map((agent, index) => row(agent, index < 9 ? String(index + 1) : "")))
+        .children(this.agents.filter((agent) => !agent.installed).map((agent) => row(agent, "not installed", false)))
+        .when(!this.agents.length, (el) => el.child(div().px(9).py(6).text_size(11).text_color(t.dim)
+          .child(this.agentMenuError ? "Could not check installed agents" : "Checking installed agents…"))));
   }
 
   quickChatMenu(t) {
@@ -543,6 +589,16 @@ export default class JiraDashboard extends View {
           } });
         });
     }));
+    if (!jira && owner) {
+      tabs.push(div().id("boardino-dashboard-new-session").size(27).flex_none().rounded(5).flex().items_center().justify_center()
+        .cursor_pointer().text_color(t.muted).hover((el) => el.bg(t.hover).text_color(t.foreground)).tooltip("New dashboard session")
+        .on_mouse_down("left", (event, clickCx) => {
+          clickCx.stop_propagation();
+          const at = event.bounds ? { x: event.bounds.x, y: event.bounds.y + event.bounds.height } : event.position;
+          openOverlay({ mod: "boardino-dashboard", kind: "popup", width: 250, height: 405, at,
+            props: { newSessionMenu: true, key: this.key, ownerTab: owner } });
+        }).child(svg("mods/workspace-chrome/plus.svg").size(14)));
+    }
     return h_flex().h(42).px(8).gap(4).items_center().flex_none().border_b(1).border_color(t.border)
       .overflow_x_scrollbar().mode("always").children(tabs);
   }
@@ -675,11 +731,12 @@ export default class JiraDashboard extends View {
   }
 
   nativeCommand(chat) {
+    const space = spaces().find((item) => item.id === this.dashboardSpaceId);
+    const machineName = String(space?.machine ?? "");
+    if (chat.agentKey === DASHBOARD_TERMINAL.key) return { machine: machineName || null, argv: [] };
     const agent = this.agentFor(chat);
     if (!agent) return null;
     const commandParts = this.resumeArgv(agent, chat.record?.resumeId) ?? (Array.isArray(agent.run) ? agent.run : [agent.run]);
-    const space = spaces().find((item) => item.id === this.dashboardSpaceId);
-    const machineName = String(space?.machine ?? "");
     const wsl = machineName === "wsl" || (!machineName && settings().wsl);
     const argv = wsl ? ["bash", "-lic", 'exec "$@"', "boardino", ...commandParts] : commandParts;
     return { machine: machineName || null, argv };
@@ -713,7 +770,7 @@ export default class JiraDashboard extends View {
       if (result.code !== 0 || !terminal) throw new Error("A Herdr session changed during lookup. Select the chat to retry.");
       return { ...terminal, address };
     }));
-    const matches = details.filter((item) => item.state === "live" && !isRecoveredShell(item)
+    const matches = details.filter((item) => item.state === "live" && (agentKey === DASHBOARD_TERMINAL.key || !isRecoveredShell(item))
       && (labeledAddresses.has(item.address) || (canResume && terminalResumes(item, resumeId))));
     matches.sort((a, b) => (a.created_ms ?? Infinity) - (b.created_ms ?? Infinity));
     if (!agentKey.includes("codex")) return matches[0]?.address ?? null;
@@ -762,7 +819,7 @@ export default class JiraDashboard extends View {
     const label = this.chatLabel(chat);
     const args = ["run", "--json", "--bg", "--keep", "--no-parent", "--label", `boardino.key=${this.key}`, "--label", `boardino.chat=${label}`];
     if (command.machine) args.push("--on", command.machine);
-    args.push("--", ...command.argv);
+    if (command.argv.length) args.push("--", ...command.argv);
     const result = await hc(args);
     if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim() || "Could not start the agent session");
     const address = terminalAddress(parseJson(result.stdout)) ?? await this.findNativeTerminal(chat);
@@ -839,7 +896,7 @@ export default class JiraDashboard extends View {
       ?? (!normalizedAgentKey(chat.agentKey).includes("codex") ? this.liveChatTerminal(chat, live) : null);
     const app = normalizedAgentKey(candidate?.report?.app ?? candidate?.program?.key);
     const agent = normalizedAgentKey(chat.agentKey);
-    if (candidate && agent && app.includes(agent) && candidate.status && !isRecoveredShell(candidate)) {
+    if (candidate && (agent === DASHBOARD_TERMINAL.key || (agent && app.includes(agent) && candidate.status && !isRecoveredShell(candidate)))) {
       const current = shared(targetKey);
       if (!moveTo && current?.tab === tab && current.chatId === chatId && current.address === candidate.address && current.visible !== false) {
         run("pane.focus", { terminal: candidate.address });
@@ -854,7 +911,7 @@ export default class JiraDashboard extends View {
         if (moveTo && alreadyOpen?.tab === tab && alreadyOpen.chatId === chatId) {
           const result = await hc(["get", alreadyOpen.address, "--json"]);
           const terminal = parseJson(result.stdout);
-          if (result.code === 0 && terminal?.state === "live" && !isRecoveredShell(terminal)) return alreadyOpen.address;
+          if (result.code === 0 && terminal?.state === "live" && (agent === DASHBOARD_TERMINAL.key || !isRecoveredShell(terminal))) return alreadyOpen.address;
         }
         return await this.findNativeTerminal(chat) ?? await this.startNativeTerminal(chat, draft);
       })();
@@ -898,11 +955,13 @@ export default class JiraDashboard extends View {
   }
 
   newChat(agent, cx, surface) {
-    const existing = this.chatRecords.filter((chat) => chat.name.startsWith(`${this.key} · ${agent.name}`)).length;
-    const suffix = existing ? ` ${existing + 1}` : "";
-    const name = `${this.key} · ${agent.name}${suffix}`;
+    const base = `${this.key} · ${agent.name}`;
+    const unavailable = new Set([...this.chatRecords.map((chat) => chat.name), ...this.creatingChatNames]);
+    let name = base;
+    for (let index = 2; unavailable.has(name); index++) name = `${base} ${index}`;
+    this.creatingChatNames.add(name);
     const title = this.data?.fields?.summary ?? this.p.title ?? this.key;
-    const task = `We are working on Jira ${this.key}: ${title}. Keep this chat focused on this item and its implementation, decisions, and artifacts. If you create a whiteboard, document, slideshow, spreadsheet, or HTML page, register it with Boardino using: ~/.config/boardino/bin/boardino artifact create --key ${this.key} --kind <whiteboard|document|slideshow|spreadsheet|html> --title "..."`;
+    const task = agent.key === DASHBOARD_TERMINAL.key ? "" : `We are working on Jira ${this.key}: ${title}. Keep this chat focused on this item and its implementation, decisions, and artifacts. If you create a whiteboard, document, slideshow, spreadsheet, or HTML page, register it with Boardino using: ~/.config/boardino/bin/boardino artifact create --key ${this.key} --kind <whiteboard|document|slideshow|spreadsheet|html> --title "..."`;
     cx.spawn(async (cx) => {
       try {
         const result = await exec(BIN(), ["chat", "create", "--key", this.key, "--name", name, "--agent-key", agent.key, "--agent", agent.name, "--body", task, "--json"], { timeout: 30000 });
@@ -919,6 +978,8 @@ export default class JiraDashboard extends View {
       } catch (e) {
         this.notice = String(e?.message ?? e) || "Could not create chat record";
         if (this.p.quickChatMenu) this.quickChatBusy = false;
+      } finally {
+        this.creatingChatNames.delete(name);
       }
       cx.notify();
     });
@@ -1320,6 +1381,7 @@ export default class JiraDashboard extends View {
   render(cx) {
     const t = theme();
     if (this.p.githubPane) return this.pullRequestPane(t);
+    if (this.p.newSessionMenu) return this.dashboardSessionMenu(t);
     if (this.p.quickChatMenu) return this.quickChatMenu(t);
     if (this.p.chatMenu) {
       const { chat, surface } = this.p.chatMenu;
