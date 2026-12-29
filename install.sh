@@ -43,6 +43,21 @@ if [[ -d "$LEGACY_CONFIG/boardino" && ! -e "$BOARDINO_CONFIG/data" && ! -L "$BOA
     ln -s "$LEGACY_CONFIG/boardino" "$BOARDINO_CONFIG/data"
 fi
 
+staged_mods="$(mktemp -d "$APP_CONFIG/.boardino-mods.XXXXXX")"
+trap 'rm -rf -- "$staged_mods"' EXIT
+for source in "$PACKAGE_DIR"/mods/boardino-*; do
+    name="${source##*/}"
+    target="$APP_CONFIG/mods/$name"
+    if [[ -d "$target" ]]; then
+        cp "$source/mod.json" "$target/mod.json"
+        cp -R "$source/." "$target/"
+    else
+        # Publish a complete directory so the watcher never sees a mod without its manifest.
+        cp -R "$source" "$staged_mods/$name"
+        mv "$staged_mods/$name" "$target"
+    fi
+done
+
 installed_layout="$APP_CONFIG/layouts/boardino.json"
 if [[ -f "$installed_layout" ]] && ! cmp -s "$PACKAGE_DIR/layouts/boardino.json" "$installed_layout"; then
     backup="$(mktemp "$installed_layout.backup.XXXXXX")"
@@ -50,12 +65,4 @@ if [[ -f "$installed_layout" ]] && ! cmp -s "$PACKAGE_DIR/layouts/boardino.json"
     echo "Saved existing layout to $backup"
 fi
 cp "$PACKAGE_DIR/layouts/boardino.json" "$APP_CONFIG/layouts/boardino.json"
-cp -R "$PACKAGE_DIR/mods/boardino-board-strip" "$APP_CONFIG/mods/"
-cp -R "$PACKAGE_DIR/mods/boardino-issue-pane" "$APP_CONFIG/mods/"
-cp -R "$PACKAGE_DIR/mods/boardino-dashboard" "$APP_CONFIG/mods/"
-cp -R "$PACKAGE_DIR/mods/boardino-tabs" "$APP_CONFIG/mods/"
-# Herdr watches for new mod scripts, so install the no-auto-placement manifest first.
-mkdir -p "$APP_CONFIG/mods/boardino-status"
-cp "$PACKAGE_DIR/mods/boardino-status/mod.json" "$APP_CONFIG/mods/boardino-status/mod.json"
-cp "$PACKAGE_DIR/mods/boardino-status/main.js" "$APP_CONFIG/mods/boardino-status/main.js"
 echo "Installed boardino into $APP_CONFIG"

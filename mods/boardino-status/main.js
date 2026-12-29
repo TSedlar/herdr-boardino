@@ -7,18 +7,23 @@ const SEARCH_TYPES = [["Chat", "Chats"], ["Epic", "Epics"], ["Ticket", "Tickets"
 const BIN = () => `${home()}/.config/boardino/bin/boardino`;
 
 function choices() {
-  const rows = new Map(agents().map((agent) => [agent.address, {
-    ...agent,
-    name: agent.pane_name || agent.tab_name || agent.title || agent.program?.name || "Agent",
-  }]));
+  const tabs = new Map(spaces().flatMap((space) => space.tabs.map((tab) => [tab.id, tab])));
+  const titles = new Map(panes().filter((pane) => pane.terminal).map((pane) => [pane.terminal, pane.title]));
+  const rows = new Map(agents().map((agent) => {
+    const tab = tabs.get(agent.tab);
+    const title = String(titles.get(agent.address) || agent.title || "").replace(/^[^\p{L}\p{N}#~]+/u, "").trim();
+    const name = agent.pane_name || (tab?.named ? tab.name : null)
+      || (title !== agent.address ? title : "") || agent.program?.name || "Agent";
+    return [agent.address, { ...agent, name }];
+  }));
   const live = terminals();
-  const tabs = new Set(spaces().flatMap((space) => space.tabs.map((tab) => tab.id)));
   for (const surface of CHAT_SURFACES) {
     const chat = shared(surface);
-    if (!chat || rows.has(chat.address) || !tabs.has(chat.tab)) continue;
-    const terminal = live.find((item) => item.address === chat.address && item.state === "live" && item.status);
+    if (!chat || !tabs.has(chat.tab)) continue;
+    const terminal = rows.get(chat.address)
+      ?? live.find((item) => item.address === chat.address && item.state === "live" && item.status);
     if (!terminal) continue;
-    rows.set(chat.address, { ...terminal, name: chat.chatName || terminal.title || "Agent", chat, surface });
+    rows.set(chat.address, { ...terminal, name: chat.chatName || terminal.name || terminal.title || "Agent", chat, surface });
   }
   return [...rows.values()];
 }
