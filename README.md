@@ -132,6 +132,7 @@ conversation.
 
 Close a chat tab with **×** and reopen it from **Agent Chats**. Click the agent
 count in the footer to search and switch between running agents.
+Use **Toggle Board** beside the agent count to hide or show the board strip.
 
 The magnifying glass next to the agent count searches recent saved Claude Code
 and Codex conversations, Jira issues, and local task titles. Enter a query and

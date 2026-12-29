@@ -1,6 +1,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { agents, closeOverlay, exec, focused, home, keys, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme } from "herdr";
+import { agents, closeOverlay, exec, focused, home, keys, layout, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme } from "herdr";
+import { findNode, syncNativeChat } from "./chat-layout.js";
 
 const CHAT_SURFACES = ["boardino.nativeChat", "boardino.jiraChat"];
 const SEARCH_TYPES = [["Chat", "Chats"], ["Epic", "Epics"], ["Ticket", "Tickets"], ["Task", "Tasks"]];
@@ -43,7 +44,10 @@ export default class BoardinoStatus extends View {
       this.searchPending = 0;
       return;
     }
-    if (!this.p.switcher) return;
+    if (!this.p.switcher) {
+      cx.timer.every(250, () => { this.nativeChatMounted = syncNativeChat(this.nativeChatMounted); });
+      return;
+    }
     this.query = "";
     this.input = InputState.new({ placeholder: "Find an agent…" });
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); cx.notify(); });
@@ -243,6 +247,8 @@ export default class BoardinoStatus extends View {
     const t = theme();
     if (this.p.search) return this.searchDialog(t);
     if (this.p.switcher) return this.switcher(t);
+    const strip = findNode(layout(), "strip");
+    const boardVisible = strip && !strip.hidden;
     const space = spaces().find((item) => item.active);
     const list = choices();
     const needs = list.filter((row) => row.status === "blocked").length;
@@ -258,6 +264,14 @@ export default class BoardinoStatus extends View {
           .on_mouse_down("left", (event, cx) => { cx.stop_propagation(); this.openSwitcher(event, list.length); }))
         .child(div().size(6).rounded(3).bg(t.dim)).child(`${list.length} ${list.length === 1 ? "agent" : "agents"}`)
         .when(needs > 0, (el) => el.child(div().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`))))
+      .when(Boolean(strip), (el) => el.child(
+        h_flex().id("boardino-toggle-board").flex_none().h(22).px(6).gap(5).items_center().rounded(4)
+          .cursor_pointer().bg(boardVisible ? t.raised : t.chrome)
+          .text_color(boardVisible ? t.foreground : t.muted).hover((button) => button.bg(t.hover))
+          .tooltip(boardVisible ? "Hide board" : "Show board")
+          .on_click(() => run("layout.toggle", { id: "strip" }))
+          .child(svg("mods/boardino-tabs/square-kanban.svg").size(13))
+          .child("Toggle Board")))
       .child(div().id("boardino-global-search").size(22).flex().items_center().justify_center().rounded(4)
         .cursor_pointer().hover((el) => el.bg(t.hover)).tooltip("Global search")
         .on_click(() => openOverlay({ mod: "boardino-status", kind: "dialog", width: 640, height: 460, props: { search: true } }))

@@ -3,7 +3,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
-import { closeOverlay, exec, focused, home, layout, openOverlay, panes, props, settings, shared, setShared, run, spaces, theme } from "herdr";
+import { closeOverlay, exec, home, openOverlay, panes, props, settings, shared, setShared, run, spaces, theme } from "herdr";
 
 const BIN = () => `${home()}/.config/boardino/bin/boardino`;
 const POLL_MS = 5 * 60 * 1000;
@@ -17,7 +17,6 @@ const LABEL_COLORS = {
   dark: ["#8AC7F5", "#91D6A0", "#C4A7F5", "#69D1C7", "#A4B0FA", "#86C995", "#D1A1DF", "#7DD6ED"],
   light: ["#145F8E", "#287340", "#6842A1", "#126F66", "#414DA3", "#346D5D", "#783B85", "#086787"],
 };
-const CHAT_STACK = "boardino-native-chat";
 const LOCAL_BOARDS = "boardino.localBoards";
 const LOCAL_LANES = [
   { id: "todo", name: "To Do", category: "new" },
@@ -48,91 +47,6 @@ function localBoardData(board) {
 
 function localId() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function findNode(node, id) {
-  if (node?.id === id) return node;
-  for (const child of node?.children ?? []) {
-    const match = findNode(child, id);
-    if (match) return match;
-  }
-  return null;
-}
-
-function nativeChatLayout(tree, chat) {
-  const main = findNode(tree, "work-main");
-  const wrapper = findNode(main, "main-wrap");
-  if (!wrapper || !main.children.includes(wrapper)) return false;
-
-  // Recover layouts written by the earlier nested implementation.
-  const nested = wrapper.children.findIndex((node) => node.id === CHAT_STACK);
-  if (nested !== -1) {
-    const original = findNode(wrapper.children[nested], "main");
-    if (original) wrapper.children[nested] = original;
-  }
-
-  const rail = main.children.find((node) => node.id === "boardino-chat-tabs");
-  const terminal = main.children.find((node) => node.id === "boardino-chat-terminal");
-  const oldProps = rail?.content.props;
-  if (!chat && !rail && !terminal) return nested !== -1;
-  if (chat && wrapper.hidden && oldProps?.ownerTab === chat.tab && oldProps.chatId === chat.chatId
-      && oldProps.chatName === (chat.chatName ?? "") && terminal?.content.terminal === chat.address) return false;
-
-  main.children = main.children.filter((node) => node !== rail && node !== terminal);
-  const originalHidden = rail ? oldProps.originalHidden : wrapper.hidden;
-  if (!chat) {
-    if (originalHidden == null) delete wrapper.hidden;
-    else wrapper.hidden = originalHidden;
-    return true;
-  }
-
-  wrapper.hidden = true;
-  const index = main.children.indexOf(wrapper);
-  main.children.splice(index + 1, 0,
-    {
-      id: "boardino-chat-tabs", type: "block", size: { px: 42 },
-      content: { mod: "boardino-dashboard", props: {
-        key: chat.key, title: chat.title ?? chat.key, nativeRail: true,
-        ownerTab: chat.tab, chatId: chat.chatId, chatName: chat.chatName ?? "", agentKey: chat.agentKey ?? "",
-        originalHidden: originalHidden ?? null,
-      } },
-    },
-    { id: "boardino-chat-terminal", type: "block", content: { terminal: chat.address } },
-  );
-  return true;
-}
-
-function jiraChatLayout(tree, jira, chat) {
-  const panel = findNode(tree, "panel-frame") ?? findNode(tree, "panel");
-  const body = panel?.children.find((node) => node.id === "panel-body");
-  if (!body) return false;
-  const rail = panel.children.find((node) => node.id === "boardino-jira-tabs");
-  const terminal = panel.children.find((node) => node.id === "boardino-jira-terminal");
-  const github = panel.children.find((node) => node.id === "boardino-jira-github");
-  if (!jira && !rail && !terminal && !github) return false;
-  const showGitHub = Boolean(jira?.github);
-
-  const props = jira && {
-    key: jira.key, title: jira.title ?? jira.key, nativeRail: true, jiraRail: true,
-    ownerTab: jira.tab ?? "", chatId: chat?.chatId ?? "", chatName: chat?.chatName ?? "", agentKey: chat?.agentKey ?? "",
-    githubActive: showGitHub,
-  };
-  if (jira && rail && Object.entries(props).every(([key, value]) => rail.content.props?.[key] === value)
-      && (terminal?.content.terminal ?? null) === (chat?.address ?? null)
-      && (github?.content.props?.key ?? null) === (showGitHub ? jira.key : null)
-      && Boolean(body.hidden) === Boolean(chat || showGitHub)) return false;
-
-  panel.children = panel.children.filter((node) => node !== rail && node !== terminal && node !== github);
-  if (chat || showGitHub) body.hidden = true;
-  else if (terminal || github) delete body.hidden;
-  if (jira) {
-    panel.children.unshift({ id: "boardino-jira-tabs", type: "block", size: { px: 42 },
-      content: { mod: "boardino-dashboard", props } });
-    if (chat) panel.children.push({ id: "boardino-jira-terminal", type: "block", content: { terminal: chat.address } });
-    if (showGitHub) panel.children.push({ id: "boardino-jira-github", type: "block",
-      content: { mod: "boardino-dashboard", props: { key: jira.key, githubPane: true } } });
-  }
-  return true;
 }
 
 function ago(iso) {
@@ -180,7 +94,6 @@ export default class JiraBoardStrip extends View {
     this.refresh(cx);
     if (shared("boardino.debugMount")) setShared("boardino.debugMount", null);
     cx.timer.every(250, (cx) => {
-      this.syncNativeChat();
       const state = localState();
       if (state.revision !== this.localRevision) this.updateLocalBoards(state, cx);
     });
@@ -291,31 +204,6 @@ export default class JiraBoardStrip extends View {
         .child(button("boardino-board-cancel", "Cancel", false, () => closeOverlay(p.overlay)))
         .child(button("boardino-board-submit", this.overlay === "edit-card" ? "Save" : label, true,
           (_event, cx) => this.submitBoardAction(cx))));
-  }
-
-  syncNativeChat() {
-    if (shared("layout") !== "boardino") return;
-    const request = shared("boardino.nativeChat");
-    const side = shared("boardino.jiraChat");
-    const issue = shared("jira.issue");
-    if (!request && !side && !issue && this.nativeChatMounted === false) return;
-    const activeTab = focused()?.tab;
-    const chat = activeTab && request?.tab === activeTab ? request : null;
-    const tree = layout();
-    const panel = findNode(tree, "panel");
-    const body = findNode(panel, "panel-body");
-    const key = typeof issue === "string" ? issue : issue?.key;
-    const jiraVisible = panel && !panel.hidden && body?.active === "boardino-issue" && key;
-    const sideOwner = jiraVisible && activeTab && side?.tab === activeTab && side.key === key;
-    const showGitHub = jiraVisible && shared("boardino.githubIssue") === key;
-    const sideChat = sideOwner && side.visible !== false && !showGitHub ? side : null;
-    const dashboard = spaces().find((space) => space.active)?.tabs.find((tab) => tab.id === activeTab);
-    const owner = sideOwner || chat?.key === key || dashboard?.name === `${key} Dashboard` ? activeTab : null;
-    const jira = jiraVisible ? { key, title: issue?.title, tab: owner, github: showGitHub } : null;
-    const centerChanged = nativeChatLayout(tree, chat);
-    const sideChanged = jiraChatLayout(tree, jira, sideChat);
-    if (centerChanged || sideChanged) run("layout.set", { layout: tree });
-    this.nativeChatMounted = Boolean(chat || jira);
   }
 
   refresh(cx, force = false) {
