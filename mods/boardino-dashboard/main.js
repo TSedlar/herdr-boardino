@@ -617,8 +617,7 @@ export default class JiraDashboard extends View {
   nativeCommand(chat) {
     const agent = this.agentFor(chat);
     if (!agent) return null;
-    const base = this.resumeArgv(agent, chat.record?.resumeId) ?? (Array.isArray(agent.run) ? agent.run : [agent.run]);
-    const commandParts = chat.record?.resumeId ? base : [...base, chat.record?.task ?? `Work on Jira ${this.key}.`];
+    const commandParts = this.resumeArgv(agent, chat.record?.resumeId) ?? (Array.isArray(agent.run) ? agent.run : [agent.run]);
     const space = spaces().find((item) => item.id === this.dashboardSpaceId);
     const machineName = String(space?.machine ?? "");
     const wsl = machineName === "wsl" || (!machineName && settings().wsl);
@@ -697,7 +696,7 @@ export default class JiraDashboard extends View {
     });
   }
 
-  async startNativeTerminal(chat) {
+  async startNativeTerminal(chat, draft) {
     const command = this.nativeCommand(chat);
     if (!command) throw new Error(`Agent ${chat?.agentKey ?? "unknown"} is not available`);
     const label = this.chatLabel(chat);
@@ -708,10 +707,18 @@ export default class JiraDashboard extends View {
     if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim() || "Could not start the agent session");
     const address = terminalAddress(parseJson(result.stdout)) ?? await this.findNativeTerminal(chat);
     if (!address) throw new Error("Agent session started without a terminal address");
+    if (draft && !chat.record?.resumeId) {
+      try {
+        const prefill = await exec(BIN(), ["chat", "draft", "--terminal", address, "--body", draft, "--json"], { timeout: 6000 });
+        if (prefill.code !== 0 || !parseJson(prefill.stdout)?.inserted) throw new Error("The agent input was unavailable.");
+      } catch {
+        notify({ title: "Chat opened without a draft", body: "The agent input wasn’t ready. You can type your first message in the terminal." });
+      }
+    }
     return address;
   }
 
-  showChatTerminal(chat, cx, moveTo) {
+  showChatTerminal(chat, cx, moveTo, draft) {
     if (shared("layout") !== "boardino") {
       this.chatTerminalError = "Switch to the Boardino layout to open this chat.";
       return;
@@ -788,7 +795,7 @@ export default class JiraDashboard extends View {
           const terminal = parseJson(result.stdout);
           if (result.code === 0 && terminal?.state === "live" && !isRecoveredShell(terminal)) return alreadyOpen.address;
         }
-        return await this.findNativeTerminal(chat) ?? await this.startNativeTerminal(chat);
+        return await this.findNativeTerminal(chat) ?? await this.startNativeTerminal(chat, draft);
       })();
       pendingChatTerminals.set(launchKey, launch);
     }
@@ -846,7 +853,7 @@ export default class JiraDashboard extends View {
           this.sectionId = "chats";
         }
         this.saveCache();
-        this.showChatTerminal({ record, name, agentKey: agent.key }, cx, surface);
+        this.showChatTerminal({ record, name, agentKey: agent.key }, cx, surface, task);
         this.discoverChatSession(record, Date.now(), cx);
       } catch (e) {
         this.notice = String(e?.message ?? e) || "Could not create chat record";

@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from boardino_discovery import HTML_SUFFIXES, Discovery
+from boardino_draft import prefill_draft
 from boardino_render import render
 
 CONFIG = Path(os.environ.get("HERDR_JIRA_BOARDS", Path.home() / ".claude/herdr/jira-boards.json"))
@@ -479,11 +480,12 @@ def artifact_delete(artifact_id):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("boards", "sync", "hydrate", "view", "transition", "comment", "artifact", "chat", "local"))
-    parser.add_argument("artifact_action", nargs="?", choices=("list", "get", "create", "update", "export", "delete", "discover", "render"))
+    parser.add_argument("artifact_action", nargs="?", choices=("list", "get", "create", "update", "export", "delete", "discover", "render", "draft"))
     parser.add_argument("--board")
     parser.add_argument("--key")
     parser.add_argument("--status")
     parser.add_argument("--body")
+    parser.add_argument("--terminal")
     parser.add_argument("--kind")
     parser.add_argument("--title")
     parser.add_argument("--url")
@@ -556,12 +558,14 @@ def main():
                 result = chat_update(args.id, args.state, args.resume_id)
             elif args.artifact_action == "discover":
                 result = chat_discover(args.agent_key, args.body, args.after_ms)
+            elif args.artifact_action == "draft":
+                result = prefill_draft(args.terminal, args.body)
             elif args.artifact_action == "delete":
                 result = chat_delete(args.id)
             else:
-                raise RuntimeError("chat requires list, create, update, discover, or delete")
+                raise RuntimeError("chat requires list, create, update, discover, draft, or delete")
             print(json.dumps(result))
-        except (RuntimeError, OSError) as exc:
+        except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError) as exc:
             fail(str(exc))
         return
     if args.command == "local":
