@@ -49,6 +49,14 @@ export default class ProactiveAgents extends View {
     return panes().some((pane) => pane.tab === tab && pane.mod === MOD);
   }
 
+  openPaneMenu(event, cx) {
+    const tab = activeTab();
+    const pane = this.p.pane ?? panes().find((item) => item.tab === tab && item.mod === MOD)?.pane;
+    if (!pane) return;
+    cx.stop_propagation();
+    openOverlay({ mod: "boardino-status", kind: "popup", width: 220, at: event.position, props: { tab: "pane", target: { pane } } });
+  }
+
   attempt(key, cx, task) {
     if (this.busy.has(key)) return;
     this.busy.add(key);
@@ -214,7 +222,9 @@ export default class ProactiveAgents extends View {
   }
 
   page(t, header, content) {
-    return v_flex().size_full().min_h(0).bg(t.background).child(header)
+    return v_flex().id("boardino-agents-page").size_full().min_h(0).bg(t.background)
+      .on_mouse_down("right", (event, clickCx) => this.openPaneMenu(event, clickCx))
+      .child(header)
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar().w_full().max_w(1100).px(24).py(20).gap(18)
         .when(Boolean(this.error), (el) => el.child(div().text_size(12).text_color(t.blocked).whitespace_normal().child(this.error)))
         .children(content));

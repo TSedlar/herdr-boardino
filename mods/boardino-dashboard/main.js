@@ -256,6 +256,14 @@ export default class JiraDashboard extends View {
     return pane && (!this.p.pane || pane.pane === this.p.pane) ? tab : null;
   }
 
+  openPaneMenu(event, cx) {
+    const tab = this.activeDashboardTab()?.id;
+    const pane = this.p.pane ?? panes().find((item) => item.tab === tab && item.mod === "boardino-dashboard")?.pane;
+    if (!pane) return;
+    cx.stop_propagation();
+    openOverlay({ mod: "boardino-status", kind: "popup", width: 220, at: event.position, props: { tab: "pane", target: { pane } } });
+  }
+
   queueQuickChat(choice, cx, surface = this.quickChatSurface ?? "jira") {
     if (this.p.quickChatMenu && surface === "jira" && !this.quickChatSwitchDashboard) {
       if (this.quickChatBusy || !this.activeDashboardTab()) return;
@@ -1428,6 +1436,7 @@ export default class JiraDashboard extends View {
     if (this.sectionId.startsWith(ARTIFACT_SECTION)) {
       const artifact = this.artifacts.find(({ id }) => ARTIFACT_SECTION + id === this.sectionId);
       return v_flex().id("boardino-dashboard").size_full().min_h(0).bg(t.background)
+        .on_mouse_down("right", (event, clickCx) => this.openPaneMenu(event, clickCx))
         .on_size_change((size, sizeCx) => {
           this.pageWidth = Math.floor(size.width / settings().zoom);
           sizeCx.notify();
@@ -1474,6 +1483,7 @@ export default class JiraDashboard extends View {
     const body = v_flex().flex_1().min_h(0).overflow_y_scrollbar().mode("always").w_full().max_w(1100).px(24).py(22).gap(18)
       .child(sectionBody);
     return v_flex().id("boardino-dashboard").size_full().min_h(0).bg(t.background)
+      .on_mouse_down("right", (event, clickCx) => this.openPaneMenu(event, clickCx))
       .child(this.workspaceTabBar(t, [...activeChats, ...archivedChats], cx))
       .child(header)
       .child(body);
