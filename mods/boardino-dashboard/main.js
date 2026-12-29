@@ -11,6 +11,7 @@ const MAX_DASHBOARD_CACHE = 40;
 const OPEN_ARTIFACTS = "boardino.openArtifacts";
 const ARTIFACT_SECTION = "artifact:";
 const RIGHT_CHATS = "boardino.rightChats";
+const QUICK_CHAT = "boardino.quickChat";
 const CLOSED_CHATS = "boardino.closedChatTabs";
 const CHAT_SURFACES = { dashboard: "boardino.nativeChat", jira: "boardino.jiraChat" };
 const CHAT_REQUESTS = { dashboard: "boardino.chatRequest", jira: "boardino.jiraChatRequest" };
@@ -160,6 +161,19 @@ export default class JiraDashboard extends View {
     const machine = spaces().find((space) => space.id === this.dashboardSpaceId)?.machine;
     this.agents = (shared("new-menu.agents")?.[machine ?? ""] ?? []).filter((agent) => agent.installed);
     this.loading = !this.data;
+    if (this.p.quickChatMenu) {
+      this.loadChats(cx);
+      cx.spawn(async (cx) => {
+        try {
+          this.agents = (await knownAgents({ on: machine })).filter((agent) => agent.installed);
+        } catch (error) {
+          this.notice = String(error?.message ?? error);
+        }
+        cx.notify();
+      });
+      return;
+    }
+    if (!this.p.jiraRail) cx.timer.every(200, (cx) => this.openQueuedChat(cx));
     if (this.p.nativeRail) {
       this.loadChats(cx);
       return;
@@ -191,6 +205,57 @@ export default class JiraDashboard extends View {
     if (this.p.nativeRail) return tab.id === this.p.ownerTab ? tab : null;
     const pane = panes().find((item) => item.tab === tab.id && item.mod === "boardino-dashboard");
     return pane && (!this.p.pane || pane.pane === this.p.pane) ? tab : null;
+  }
+
+  queueSideChat(choice) {
+    const allSpaces = spaces();
+    const active = allSpaces.find((space) => space.active);
+    if (!active) return;
+    const name = `${this.key} Dashboard`;
+    const dashboardTabs = new Set(panes().filter((pane) => pane.mod === "boardino-dashboard").map((pane) => pane.tab));
+    const findDashboard = (space) => space.tabs.find((tab) => tab.name === name && dashboardTabs.has(tab.id));
+    const existing = findDashboard(active) ?? allSpaces.map(findDashboard).find(Boolean);
+    if (this.p.overlay) closeOverlay(this.p.overlay);
+    setShared(QUICK_CHAT, { ...choice, key: this.key, tab: existing?.id ?? "", expires: Date.now() + 15000 });
+    if (existing) run("tab.select", { id: existing.id });
+    else run("tab.new", { space: active.id, name, mod: "boardino-dashboard", props: { key: this.key, title: this.p.title ?? this.key } });
+  }
+
+  openQueuedChat(cx) {
+    const request = shared(QUICK_CHAT);
+    if (request?.key !== this.key) return;
+    if (request.expires < Date.now()) {
+      setShared(QUICK_CHAT, null);
+      return;
+    }
+    const tab = this.activeDashboardTab()?.id;
+    if (!tab || (request.tab && tab !== request.tab)) return;
+    if (request.agent && this.chatLoading) return;
+    setShared(QUICK_CHAT, null);
+    if (request.chat) {
+      this.showChatTerminal(request.chat, cx, "jira");
+    } else if (request.agent) {
+      if (!this.agents.some((agent) => agent.key === request.agent.key)) this.agents.push(request.agent);
+      this.newChat(request.agent, cx, "jira");
+    }
+  }
+
+  quickChatMenu(t) {
+    const { activeChats } = this.chats();
+    const chatButtons = activeChats.filter((chat) => chat.record).map((chat) => (
+      this.button(t, `quick-chat-${this.chatId(chat)}`, chat.name,
+        () => this.queueSideChat({ chat: { name: chat.name, agentKey: chat.agentKey, record: chat.record } }))
+    ));
+    const agentButtons = this.agents.map((agent) => this.agentButton(t, agent, () => this.queueSideChat({ agent })));
+    return v_flex().w_full().p(8).gap(7).bg(t.popover)
+      .child(div().text_size(12).font_semibold().text_color(t.foreground).child(`${this.key} chats`))
+      .child(v_flex().min_h(0).max_h(190).gap(4).overflow_y_scrollbar()
+        .when(this.chatLoading && !chatButtons.length, (el) => el.child(div().text_size(11).text_color(t.dim).child("Loading chats…")))
+        .children(chatButtons))
+      .when(Boolean(agentButtons.length), (el) => el
+        .child(div().text_size(11).text_color(t.muted).child("New chat"))
+        .child(h_flex().gap(5).flex_wrap().children(agentButtons)))
+      .when(Boolean(this.notice), (el) => el.child(div().text_size(11).text_color(t.blocked).child(this.notice)));
   }
 
   load(cx) {
@@ -282,7 +347,7 @@ export default class JiraDashboard extends View {
         }
         this.chatTitles = titles;
         this.saveCache();
-        this.chatRecords.forEach((record) => this.discoverChatSession(record, this.chatStartMs(record), cx));
+        if (!this.p.quickChatMenu) this.chatRecords.forEach((record) => this.discoverChatSession(record, this.chatStartMs(record), cx));
         if (this.p.nativeRail && this.p.chatId) this.recoverRestoredChat(cx);
       } catch (e) {
         // Keep cached chats visible while the helper or network is unavailable.
@@ -361,6 +426,18 @@ export default class JiraDashboard extends View {
           } });
         });
     }));
+    if (jira) {
+      tabs.push(this.workspaceTab(t, "quick-chat", "Chat", false, svg("mods/workspace-chrome/terminal.svg").size(13).flex_none().text_color(t.accent), () => {
+        const existing = this.chatRecords.filter((record) => record.state !== "archived");
+        if (!this.chatLoading && existing.length === 1) {
+          const record = existing[0];
+          this.queueSideChat({ chat: { record, name: record.name, agentKey: record.agentKey } });
+          return;
+        }
+        openOverlay({ mod: "boardino-dashboard", kind: "popup", width: 320,
+          props: { key: this.key, title: this.p.title ?? this.key, nativeRail: true, quickChatMenu: true } });
+      }));
+    }
     return h_flex().h(42).px(8).gap(4).items_center().flex_none().border_b(1).border_color(t.border)
       .overflow_x_scrollbar().mode("always").children(tabs);
   }
@@ -612,6 +689,11 @@ export default class JiraDashboard extends View {
         if (surface === "jira") right[chatId] = true;
         else delete right[chatId];
         setShared(RIGHT_CHATS, right);
+        const closed = shared(CLOSED_CHATS);
+        if (closed?.[chatId]) {
+          delete closed[chatId];
+          setShared(CLOSED_CHATS, closed);
+        }
       }
       if (source?.tab === tab && source.chatId === chatId) {
         setShared(sourceKey, null);
@@ -680,7 +762,7 @@ export default class JiraDashboard extends View {
       } catch (error) {
         if (shared(requestKey)?.token === token) {
           this.chatTerminalError = String(error?.message ?? error);
-          if (this.p.nativeRail) notify({ title: "Could not open chat", body: this.chatTerminalError, level: "error" });
+          if (this.p.nativeRail || surface === "jira") notify({ title: "Could not open chat", body: this.chatTerminalError, level: "error" });
         }
       } finally {
         if (shared(requestKey)?.token === token) setShared(requestKey, null);
@@ -701,7 +783,7 @@ export default class JiraDashboard extends View {
         ? "Attaching native terminal…" : "Starting terminal…"));
   }
 
-  newChat(agent, cx) {
+  newChat(agent, cx, surface) {
     const existing = this.chatRecords.filter((chat) => chat.name.startsWith(`${this.key} · ${agent.name}`)).length;
     const suffix = existing ? ` ${existing + 1}` : "";
     const name = `${this.key} · ${agent.name}${suffix}`;
@@ -713,10 +795,12 @@ export default class JiraDashboard extends View {
         if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
         const record = JSON.parse(result.stdout);
         this.chatRecords = [...this.chatRecords.filter((chat) => chat.id !== record.id), record];
-        this.selectedChatId = this.chatId({ record, name });
-        this.sectionId = "chats";
+        if (surface !== "jira") {
+          this.selectedChatId = this.chatId({ record, name });
+          this.sectionId = "chats";
+        }
         this.saveCache();
-        this.showChatTerminal({ record, name, agentKey: agent.key }, cx);
+        this.showChatTerminal({ record, name, agentKey: agent.key }, cx, surface);
         this.discoverChatSession(record, Date.now(), cx);
       } catch (e) {
         this.notice = String(e?.message ?? e) || "Could not create chat record";
@@ -1120,6 +1204,7 @@ export default class JiraDashboard extends View {
 
   render(cx) {
     const t = theme();
+    if (this.p.quickChatMenu) return this.quickChatMenu(t);
     if (this.p.chatMenu) {
       const { chat, surface } = this.p.chatMenu;
       const to = surface === "jira" ? "dashboard" : "jira";
