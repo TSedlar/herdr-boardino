@@ -132,6 +132,7 @@ Close a chat tab with **×** and reopen it from **Agent Chats**. Click the agent
 count in the footer to search and switch between running agents.
 Use **+** at the end of the dashboard tab row to start a terminal or agent
 session in that dashboard. Right-click an embedded agent terminal for pane controls.
+A split session shows its pane count in the tab, such as **(2)**.
 Use **Toggle Board** beside the agent count to hide or show the board strip.
 
 The magnifying glass next to the agent count searches recent saved Claude Code

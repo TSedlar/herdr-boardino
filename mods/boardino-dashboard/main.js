@@ -16,6 +16,7 @@ const QUICK_CHAT_DESTINATION = "boardino.quickChatDestination";
 const QUICK_CHAT_SWITCH_DASHBOARD = "boardino.quickChatSwitchDashboard";
 const QUICK_CHAT_LABELS = { jira: "Open to the side", dashboard: "Open in Dashboard" };
 const CLOSED_CHATS = "boardino.closedChatTabs";
+const CHAT_PANES = "boardino.chatPanes";
 const CHAT_SURFACES = { dashboard: "boardino.nativeChat", jira: "boardino.jiraChat" };
 const CHAT_REQUESTS = { dashboard: "boardino.chatRequest", jira: "boardino.jiraChatRequest" };
 const GITHUB_ISSUE = "boardino.githubIssue";
@@ -80,6 +81,10 @@ function terminalList(value) {
     if (Array.isArray(value[key])) return value[key];
   }
   return [];
+}
+
+function paneCount(node) {
+  return node?.children?.reduce((total, child) => total + paneCount(child), 0) ?? 1;
 }
 
 function terminalResumes(terminal, resumeId) {
@@ -527,7 +532,7 @@ export default class JiraDashboard extends View {
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(onClick).child(label);
   }
 
-  workspaceTab(t, id, label, active, icon, onClick, onClose, onMenu) {
+  workspaceTab(t, id, label, active, icon, onClick, onClose, onMenu, paneTotal = 1) {
     return h_flex().id(`boardino-workspace-tab-${id}`).h(31).min_w(0).max_w(280).flex_none().px(10).gap(7).rounded(6)
       .items_center().border_1().border_color(active ? t.input : t.background)
       .bg(active ? t.selected : t.background).text_size(11.5).text_color(active ? t.foreground : t.muted)
@@ -535,6 +540,7 @@ export default class JiraDashboard extends View {
       .when(Boolean(onMenu), (el) => el.on_mouse_down("right", onMenu))
       .child(icon)
       .child(div().min_w(0).truncate().child(label))
+      .when(paneTotal > 1, (el) => el.child(div().flex_none().text_color(t.muted).child(`(${paneTotal})`)))
       .when(Boolean(onClose), (el) => el.child(div().id(`boardino-workspace-tab-close-${id}`).px(3).rounded(4)
         .text_color(t.dim).hover((s) => s.bg(t.raised).text_color(t.foreground)).tooltip(`Close ${label}`)
         .on_mouse_down("left", (_event, cx) => cx.stop_propagation()).on_click(onClose).child("×")));
@@ -545,6 +551,7 @@ export default class JiraDashboard extends View {
     const surface = jira ? "jira" : "dashboard";
     const right = shared(RIGHT_CHATS) ?? {};
     const closed = shared(CLOSED_CHATS) ?? {};
+    const chatPanes = shared(CHAT_PANES) ?? {};
     const pending = shared(CHAT_REQUESTS[surface]);
     const owner = this.activeDashboardTab()?.id;
     const tabs = jira
@@ -587,7 +594,7 @@ export default class JiraDashboard extends View {
             key: this.key, title: this.p.title ?? this.key, nativeRail: true, ownerTab: tab,
             chatMenu: { surface, chat: { name: chat.name, agentKey: chat.agentKey, record: chat.record ?? { id } } },
           } });
-        });
+        }, paneCount(chatPanes[id]?.tree));
     }));
     if (!jira && owner) {
       tabs.push(div().id("boardino-dashboard-new-session").size(27).flex_none().rounded(5).flex().items_center().justify_center()
