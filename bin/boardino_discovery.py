@@ -7,7 +7,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-PUBLISHED_URL = re.compile(r"https://(?:claude\.ai/(?:code/)?artifact/|artifacts\.example\.com/)[\w./-]*[\w/]")
+CLAUDE_ARTIFACT_PREFIXES = ("https://claude.ai/artifact/", "https://claude.ai/code/artifact/")
 PUBLISH_TOOLS = ("publish_files", "publish_version", "edit_version", "create_from_type", "artifact_publish")
 ENTRY_PAGE = "index.html"
 HTML_SUFFIXES = (".html", ".htm")
@@ -56,7 +56,11 @@ def published_page(arguments, previous):
 
 
 class Discovery:
-    def __init__(self, folder):
+    def __init__(self, folder, url_prefixes=()):
+        prefixes = list(CLAUDE_ARTIFACT_PREFIXES)
+        if isinstance(url_prefixes, list):
+            prefixes.extend(prefix for prefix in url_prefixes if isinstance(prefix, str) and prefix.startswith("https://"))
+        self._published_url = re.compile(r"(?:" + "|".join(map(re.escape, prefixes)) + r")[\w./-]*[\w/]")
         self._pages = folder / "pages"
         self._state_file = folder / "discovered.json"
         self._state = json.loads(self._state_file.read_text()) if self._state_file.exists() else {}
@@ -135,7 +139,7 @@ class Discovery:
 
     def _record(self, session, arguments, text, details, at):
         fields = {**result_fields(text), **details}
-        match = PUBLISHED_URL.search(fields.get("url") or text)
+        match = self._published_url.search(fields.get("url") or text)
         if not match:
             return
         url = match.group()

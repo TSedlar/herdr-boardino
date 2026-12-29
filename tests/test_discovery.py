@@ -38,7 +38,7 @@ class DiscoveryTest(unittest.TestCase):
             handle.writelines(json.dumps(entry) + "\n" for entry in entries)
 
     def find(self, *chats):
-        return Discovery(self.home / "boardino").for_chats(chats or [CLAUDE])
+        return Discovery(self.home / "boardino", ["https://artifacts.example.com/"]).for_chats(chats or [CLAUDE])
 
     def page(self, artifact):
         return Path(artifact["page"]).read_text()

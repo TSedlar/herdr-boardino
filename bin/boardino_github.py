@@ -29,11 +29,13 @@ def jira_pull_requests(read_issue, key):
 
 
 def github_pull_requests(key):
-    config_file = Path.home() / ".claude/herdr/config.json"
+    config_file = Path.home() / ".config/boardino/config.json"
+    if not config_file.exists():
+        config_file = Path.home() / ".claude/herdr/config.json"
     config = json.loads(config_file.read_text()) if config_file.exists() else {}
     owner = config.get("org", "") if isinstance(config, dict) else ""
     if not isinstance(owner, str) or not re.fullmatch(r"[A-Za-z0-9-]+", owner):
-        raise RuntimeError("Set the GitHub org in Herdr’s config to search for ticket mentions.")
+        raise RuntimeError('Set "org" in ~/.config/boardino/config.json to search for ticket mentions.')
     result = subprocess.run(
         ["gh", "search", "prs", f'"{key}"', "--owner", owner, "--match", "title,body", "--limit", "30",
          "--json", "url,title,body,state,isDraft,updatedAt", "--sort", "updated"],

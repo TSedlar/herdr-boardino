@@ -13,16 +13,19 @@ import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from boardino_discovery import HTML_SUFFIXES, Discovery
 from boardino_draft import prefill_draft
 from boardino_github import pull_requests
 from boardino_render import render
 
-CONFIG = Path(os.environ.get("HERDR_JIRA_BOARDS", Path.home() / ".claude/herdr/jira-boards.json"))
-ARTIFACTS = Path(os.environ.get("BOARDINO_ARTIFACTS", Path.home() / ".claude/herdr/boardino/artifacts.json"))
-LOCAL_CONFIG = Path(os.environ.get("BOARDINO_LOCAL_CONFIG", Path.home() / ".claude/herdr/boardino/local.json"))
-CHATS = Path(os.environ.get("BOARDINO_CHATS", Path.home() / ".claude/herdr/boardino/chats.json"))
+BOARDINO_CONFIG = Path.home() / ".config/boardino"
+STATE = BOARDINO_CONFIG / "data"
+CONFIG = Path(os.environ.get("HERDR_JIRA_BOARDS", BOARDINO_CONFIG / "jira-boards.json"))
+ARTIFACTS = Path(os.environ.get("BOARDINO_ARTIFACTS", STATE / "artifacts.json"))
+LOCAL_CONFIG = Path(os.environ.get("BOARDINO_LOCAL_CONFIG", STATE / "local.json"))
+CHATS = Path(os.environ.get("BOARDINO_CHATS", STATE / "chats.json"))
 
 
 def fail(message):
@@ -38,13 +41,11 @@ def read_config():
     except json.JSONDecodeError as exc:
         fail(f"invalid {CONFIG}: {exc}")
     boards = [b for b in data.get("boards", []) if b.get("id") and b.get("name") and b.get("boardId")]
-    if not boards:
-        fail(f"no boards configured in {CONFIG}")
     return data, boards
 
 
 def acli(*args, timeout=90):
-    command = os.environ.get("ACLI") or shutil.which("acli") or str(Path.home() / "bin/acli")
+    command = os.environ.get("ACLI") or shutil.which("acli") or Path.home() / "bin/acli"
     result = subprocess.run([command, *args], capture_output=True, text=True, timeout=timeout)
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout).strip() or f"acli exited {result.returncode}")
@@ -66,7 +67,15 @@ def category(issue):
     return ((status.get("statusCategory") or {}).get("key") or "").lower()
 
 
-def normalize(issue):
+def jira_url(key, *sources):
+    for source in sources:
+        site = urlsplit(source or "")
+        if site.scheme == "https" and site.hostname and site.hostname != "api.atlassian.com":
+            return f"https://{site.netloc}/browse/{key}"
+    return None
+
+
+def normalize(issue, board):
     fields = issue.get("fields") or {}
     status = fields.get("status") or {}
     assignee = fields.get("assignee") or {}
@@ -86,7 +95,7 @@ def normalize(issue):
             "key": parent.get("key") or "",
             "title": (parent.get("fields") or {}).get("summary") or "",
         } if parent.get("key") else None,
-        "url": f"https://example.atlassian.net/browse/{key}",
+        "url": jira_url(key, board.get("url"), issue.get("self")),
     }
 
 
@@ -98,7 +107,7 @@ def sync(board):
         "--paginate", "--json",
     )
     issues = raw.get("issues", []) if isinstance(raw, dict) else raw
-    normalized = [normalize(i) for i in issues if i.get("key")]
+    normalized = [normalize(i, board) for i in issues if i.get("key")]
     columns = []
     exact = {}
     for column in board.get("columns", []):
@@ -128,14 +137,17 @@ def sync(board):
     }
 
 
-def view(key):
+def view(key, boards):
     if not key:
         raise RuntimeError("a Jira issue key is required")
-    return acli(
+    issue = acli(
         "jira", "workitem", "view", key,
         "--fields", "summary,description,status,assignee,reporter,priority,issuetype,comment,created,updated,duedate,labels,project,attachment",
         "--json",
     )
+    board = next((board for board in boards if board.get("project") == key.rsplit("-", 1)[0]), {})
+    issue["url"] = jira_url(key, issue.get("self"), board.get("url"), *(board.get("url") for board in boards))
+    return issue
 
 
 def parent_for(key):
@@ -213,7 +225,8 @@ def write_artifacts(artifacts):
 
 def linked_artifacts(key=None):
     """Registered artifacts, plus the ones the items' chats published; an artifact in both is listed once."""
-    published = Discovery(ARTIFACTS.parent).for_chats([c for c in read_chats() if not key or c.get("key") == key])
+    discovery = Discovery(ARTIFACTS.parent, local_config().get("artifactUrlPrefixes", []))
+    published = discovery.for_chats([c for c in read_chats() if not key or c.get("key") == key])
     artifacts = []
     for artifact in read_artifacts():
         if key and artifact.get("key") != key:
@@ -514,12 +527,13 @@ def main():
             fail(str(exc))
         return
     config, boards = read_config()
+    default_board = config.get("default") or (boards[0]["id"] if boards else None)
     if args.command == "boards":
-        print(json.dumps({"default": config.get("default", boards[0]["id"]), "boards": boards}))
+        print(json.dumps({"default": default_board, "boards": boards}))
         return
     if args.command == "view":
         try:
-            print(json.dumps(view(args.key)))
+            print(json.dumps(view(args.key, boards)))
         except (RuntimeError, subprocess.SubprocessError) as exc:
             fail(str(exc))
         return
@@ -583,8 +597,10 @@ def main():
         except RuntimeError as exc:
             fail(str(exc))
         return
-    board = get_board(boards, args.board or config.get("default", boards[0]["id"]))
     try:
+        if not boards:
+            raise RuntimeError(f"no Jira boards configured in {CONFIG}")
+        board = get_board(boards, args.board or default_board)
         if args.command == "hydrate":
             print(json.dumps(hydrate(board, (args.keys or "").split(","))))
         else:

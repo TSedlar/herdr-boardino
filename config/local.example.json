@@ -1,4 +1,5 @@
 {
+  "artifactUrlPrefixes": ["https://artifacts.example.com/"],
   "artifactActions": [
     {
       "id": "company-export",

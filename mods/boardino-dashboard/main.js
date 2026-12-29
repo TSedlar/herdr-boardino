@@ -4,7 +4,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { closeOverlay, exec, hc, home, knownAgents, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme } from "herdr";
 
-const BIN = () => `${home()}/.claude/herdr/bin/boardino`;
+const BIN = () => `${home()}/.config/boardino/bin/boardino`;
 const REFRESH_MS = 5000;
 const DASHBOARD_CACHE_KEY = "boardino.dashboardCache";
 const MAX_DASHBOARD_CACHE = 40;
@@ -904,7 +904,7 @@ export default class JiraDashboard extends View {
     const suffix = existing ? ` ${existing + 1}` : "";
     const name = `${this.key} · ${agent.name}${suffix}`;
     const title = this.data?.fields?.summary ?? this.p.title ?? this.key;
-    const task = `We are working on Jira ${this.key}: ${title}. Keep this chat focused on this item and its implementation, decisions, and artifacts. If you create a whiteboard, document, slideshow, spreadsheet, or HTML page, register it with Boardino using: ~/.claude/herdr/bin/boardino artifact create --key ${this.key} --kind <whiteboard|document|slideshow|spreadsheet|html> --title "..."`;
+    const task = `We are working on Jira ${this.key}: ${title}. Keep this chat focused on this item and its implementation, decisions, and artifacts. If you create a whiteboard, document, slideshow, spreadsheet, or HTML page, register it with Boardino using: ~/.config/boardino/bin/boardino artifact create --key ${this.key} --kind <whiteboard|document|slideshow|spreadsheet|html> --title "..."`;
     cx.spawn(async (cx) => {
       try {
         const result = await exec(BIN(), ["chat", "create", "--key", this.key, "--name", name, "--agent-key", agent.key, "--agent", agent.name, "--body", task, "--json"], { timeout: 30000 });
@@ -1358,6 +1358,7 @@ export default class JiraDashboard extends View {
         .child(this.artifactPage(t, artifact, cx));
     }
     const d = this.data;
+    const jiraUrl = d?.url ?? this.p.url;
     const fields = d?.fields ?? {};
     const title = fields.summary ?? this.p.title ?? this.key ?? "Jira item";
     const statusName = fields.status?.name ?? "Unknown";
@@ -1368,7 +1369,7 @@ export default class JiraDashboard extends View {
       .child(v_flex().flex_1().min_w(0)
         .child(div().text_size(10).font_semibold().text_color(t.muted).child("BOARDINO DASHBOARD"))
         .child(div().truncate().text_size(12.5).text_color(t.foreground).child(`${this.key} · ${title}`)))
-      .child(this.button(t, "boardino-dashboard-open", "Open in Jira", () => exec("open", [`https://example.atlassian.net/browse/${this.key}`])));
+      .when(Boolean(jiraUrl), (el) => el.child(this.button(t, "boardino-dashboard-open", "Open in Jira", () => exec("open", [jiraUrl]))));
 
     const newChatButtons = h_flex().gap(7).flex_wrap()
       .children(this.agents.map((agent) => this.agentButton(t, agent, (_e, clickCx) => this.newChat(agent, clickCx))));

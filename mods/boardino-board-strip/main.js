@@ -5,7 +5,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import { closeOverlay, exec, focused, home, layout, openOverlay, panes, props, settings, shared, setShared, run, spaces, theme } from "herdr";
 
-const BIN = () => `${home()}/.claude/herdr/bin/boardino`;
+const BIN = () => `${home()}/.config/boardino/bin/boardino`;
 const POLL_MS = 5 * 60 * 1000;
 const CACHE_VERSION = 2;
 const LEFT_W = 190;

@@ -4,7 +4,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
 import { exec, home, openOverlay, shared, run, spaces, theme } from "herdr";
 
-const BIN = () => `${home()}/.claude/herdr/bin/boardino`;
+const BIN = () => `${home()}/.config/boardino/bin/boardino`;
 const POLL_MS = 500;
 const ISSUE_CACHE_KEY = "boardino.issueCache";
 const MAX_ISSUE_CACHE = 40;
@@ -121,7 +121,10 @@ export default class JiraIssuePane extends View {
     const name = `${this.key} Dashboard`;
     const existing = space.tabs.find((tab) => tab.name === name);
     if (existing) return run("tab.select", { id: existing.id });
-    run("tab.new", { space: space.id, name, mod: "boardino-dashboard", props: { key: this.key, title: this.data?.fields?.summary ?? this.key } });
+    const selected = shared("jira.issue");
+    const url = this.data?.url ?? (selected?.key === this.key ? selected.url : null);
+    run("tab.new", { space: space.id, name, mod: "boardino-dashboard",
+      props: { key: this.key, title: this.data?.fields?.summary ?? this.key, url } });
   }
 
   postComment(cx) {
@@ -219,7 +222,7 @@ export default class JiraIssuePane extends View {
     const d = this.data;
     const f = d.fields ?? {};
     const title = f.summary ?? selected?.title ?? key;
-    const url = `https://example.atlassian.net/browse/${d.key ?? key}`;
+    const url = d.url ?? selected?.url;
     const comments = f.comment?.comments ?? [];
     const description = cleanText(f.description);
     const status = f.status?.name ?? "Unknown";
@@ -235,7 +238,7 @@ export default class JiraIssuePane extends View {
         .child(h_flex().ml_auto().gap(3).items_center().flex_none()
           .child(this.headerAction(t, "boardino-dashboard", "Open Dashboard", () => this.openDashboard(), "mods/strip-tabs/square-kanban.svg"))
           .child(this.headerAction(t, "boardino-issue-chat", "Chat", () => this.openChat(key, title), "mods/workspace-chrome/terminal.svg"))
-          .child(this.headerAction(t, "jira-open", "Open in Jira ↗", () => exec("open", [url])))
+          .when(Boolean(url), (el) => el.child(this.headerAction(t, "jira-open", "Open in Jira ↗", () => exec("open", [url]))))
           .child(this.button(t, "jira-close", "×", () => this.close()))))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar().mode("always").px(14).py(16).gap(14)
         .child(div().text_size(18).line_height("23px").text_color(t.foreground).whitespace_normal().child(title))

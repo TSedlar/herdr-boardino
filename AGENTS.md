@@ -5,26 +5,23 @@ When asked to put `TSedlar/herdr-boardino` into someone's Herdr files, install t
 ## Find the host and its configuration
 
 1. Use an authenticated checkout of the private `TSedlar/herdr-boardino` repository. Confirm which Herdr desktop instance the user wants to change.
-2. Find the active desktop app's config directory. For Windows Herdr running WSL terminals, run the installer from WSL and pass the Windows config directory as a mounted path (for example, `/mnt/c/Users/<WindowsUser>/.config/herdr-app`). Respect a custom app config directory. For a native Linux install, the default app directory is `$HOME/.config/herdr-app`. The installer's built-in Windows path is specific to the original setup, so pass `HERDR_APP_CONFIG_DIR` explicitly.
-3. Keep the helper on the machine and under the user that Herdr uses to run commands. The mods call `~/.claude/herdr/bin/boardino` using Herdr's runtime home, so on the Windows/WSL setup use the WSL user's home. Confirm Python 3 and Atlassian CLI (`acli`) are available in that environment. The CLI needs its own Jira login and access to the configured boards. Use `ACLI` in the helper's runtime environment if the binary isn't on its PATH.
+2. Find the active desktop app's config directory. For Windows Herdr running WSL terminals, run the installer from WSL and pass the Windows config directory as a mounted path (for example, `/mnt/c/Users/<WindowsUser>/.config/herdr-app`). Respect a custom app config directory. For a native Linux install, the default app directory is `$HOME/.config/herdr-app`. The installer detects a single existing config directory. Set `HERDR_APP_CONFIG_DIR` to target a specific install.
+3. Keep the helper on the machine and under the user that Herdr uses to run commands. The mods call `~/.config/boardino/bin/boardino` using Herdr's runtime home, so on the Windows/WSL setup use the WSL user's home. Confirm Python 3 and Atlassian CLI (`acli`) are available in that environment. The CLI needs its own Jira login and access to the configured boards. Use `ACLI` in the helper's runtime environment if the binary isn't on its PATH or in `~/bin`. GitHub PR search needs an authenticated `gh` and an `org` setting in `~/.config/boardino/config.json`.
 4. Check the target app's layout dependencies before switching. This repository bundles the `boardino-*` mods listed in `manifest.json`. The layout and mods also reference existing Herdr modules and assets, including `strip-tabs`, `stage`, `workspace-chrome`, and `board-strip` icons. Check the target app's `mods/` directory against `layouts/boardino.json` and the Boardino mod imports and asset paths. Report any missing dependency instead of silently replacing the user's other layouts.
 
 ## Install and verify
 
-Inspect existing Boardino files before running the installer. It copies the packaged layout, mods, helper, and default board config over their installed paths. Save and reconcile any local edits to those files, especially `~/.claude/herdr/jira-boards.json`.
+Inspect existing Boardino files before running the installer. It updates the layout, mods, and helper, backs up a changed layout, and preserves existing Jira board configuration. Save and reconcile any custom changes to the installed mods or helper. The [README](README.md#install) has a one-line install for hosts with authenticated GitHub CLI access.
 
 From the checkout on the host:
 
 ```sh
-HERDR_APP_CONFIG_DIR="$boardino_app_dir" \
-HERDR_CONFIG_DIR="$HOME/.claude/herdr" \
-bash ./install.sh
+HERDR_APP_CONFIG_DIR="$boardino_app_dir" bash ./install.sh
 
-"$HOME/.claude/herdr/bin/boardino" boards --json
-"$HOME/.claude/herdr/bin/boardino" sync --board standup --json
+"$HOME/.config/boardino/bin/boardino" boards --json
 ```
 
-Set `boardino_app_dir` to the verified app config directory first. The packaged configuration is an example. Use a board the user can access for the read-only sync check.
+Set `boardino_app_dir` to the verified app config directory first. Fresh installs start without Jira boards. Add a board the user can access using the example in the README, then run `"$HOME/.config/boardino/bin/boardino" sync --board <board-id> --json` for a read-only check.
 
 Select the `boardino` layout in the target app. If using the command line, call the executable for that same desktop instance (the Windows `herdr-app.exe` when the desktop is on Windows):
 
@@ -37,6 +34,6 @@ Verify that the app loads the layout, the board shows Jira cards, and a card ope
 
 ## Preserve machine-local state
 
-Keep existing `~/.claude/herdr/boardino/chats.json`, `artifacts.json`, `discovered.json`, `pages/`, `exports/`, and `local.json` intact. They are intentionally outside Git. Existing agent conversations also depend on the agent's own saved sessions and any live Herdr Core terminals. A fresh install does not migrate those records, sessions, Jira credentials, or the company-specific artifact export action. If the user asks to migrate them, handle that separately and keep credentials and company-specific settings out of the repository.
+Keep the contents of `~/.config/boardino/data/` intact, including chats, artifacts, and local export settings. These files are outside Git. For installs previously stored in `~/.claude/herdr`, the installer links the existing board configuration and data into the new directory so absolute artifact paths still work. The PR lookup also reads the old org setting if the new config file is absent. Agent conversations depend on the agent's own saved sessions and any live Herdr Core terminals. Moving to a different host requires transferring state and signing into Jira and GitHub separately.
 
 Local boards, local cards, and Jira boards removed from the picker are stored in Herdr's shared state on the host under `boardino.localBoards`. Preserve that key when updating an installation.

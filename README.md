@@ -2,13 +2,56 @@
 
 The local Herdr Jira board package.
 
+## Install
+
+Run this on the machine that runs Herdr commands. For Windows Herdr with WSL
+terminals, run it from WSL. Use a GitHub CLI login with access to this private repo.
+
+```bash
+(set -o pipefail; gh api --hostname github.com -H 'Accept: application/vnd.github.raw+json' 'repos/TSedlar/herdr-boardino/contents/install.sh?ref=main' | bash)
+```
+
+If you have multiple Herdr installs, set `HERDR_APP_CONFIG_DIR` before running it.
+Select the **boardino** layout in Herdr after installation. Python 3 and an
+authenticated Atlassian CLI (`acli`) are required for Jira. For GitHub PR search, set
+`"org"` to your GitHub organization in `~/.config/boardino/config.json`.
+
+Re-running the installer updates the package, backs up a changed layout, and
+preserves existing board settings, chats, and artifacts. See [AGENTS.md](AGENTS.md)
+for host setup and verification.
+
+## Configure Jira boards
+
+A fresh install starts with an empty Jira board list. Local boards work immediately.
+To show a Jira board, edit `~/.config/boardino/jira-boards.json` and replace the
+example project, board ID, site, and JQL with yours.
+
+```json
+{
+  "default": "team",
+  "boards": [{
+    "id": "team",
+    "name": "Team board",
+    "project": "TEAM",
+    "boardId": "123",
+    "url": "https://example.atlassian.net/jira/software/projects/TEAM/boards/123",
+    "jql": "project = TEAM ORDER BY Rank ASC",
+    "columns": [
+      { "id": "todo", "name": "To Do", "categories": ["new"], "transitionStatus": "To Do" },
+      { "id": "doing", "name": "In Progress", "categories": ["indeterminate"], "transitionStatus": "In Progress" },
+      { "id": "done", "name": "Done", "categories": ["done"], "transitionStatus": "Done" }
+    ]
+  }]
+}
+```
+
+## Features
+
 It contains the `boardino` layout, the Jira board strip, the native Jira issue
 details pane, the rich item dashboard tab, the agent switcher footer, the
 authenticated Jira helper, and the board configuration. Windows Herdr loads the mods as
 separate runtime modules because that is how Herdr layouts compose panels; this
 directory is the single release bundle for them.
-
-Configure boards in the host-local Jira settings.
 
 Use **Create Board** in the board picker for a host-local board with To Do,
 In Progress, and Done lanes. Expand a lane and use **+ Card** to add work.
@@ -25,7 +68,8 @@ The dashboard tab is opened from an item’s details pane. It is designed to gro
 with linked Herdr agent chats and Boardino artifacts. The dashboard owns an
 internal Overview / Chats / Artifacts tab row; artifact previews stay inside
 that dashboard pane. Artifacts that a linked Claude or Codex chat publishes
-(claude.ai, an example artifact service) are listed without being registered. An HTML
+(Claude artifacts and configured artifact services) are listed without being
+registered. An HTML
 artifact opens in its own closable tab: Herdr has no web view, so headless
 Chrome or Chromium draws the page and the tab shows it, with working links.
 One with no HTML on this machine offers Open in browser instead. Artifacts are intentionally stored locally by Boardino
@@ -40,13 +84,14 @@ Close a chat tab with **×** and reopen it from **Agent Chats**. Click the agent
 count in the footer to search and switch between running agents.
 
 ```sh
-~/.claude/herdr/bin/boardino artifact create \
+~/.config/boardino/bin/boardino artifact create \
   --key DOC-123 --kind document --title "Design notes" \
   --url "https://..."
 ```
 
 The generic package has no company-specific integrations. A local, unbundled
-`~/.claude/herdr/boardino/local.json` may add `artifactActions` commands. The
+`~/.config/boardino/data/local.json` may add `artifactActions` commands. The
 viewer exports a self-contained zip first and substitutes `{artifactId}`,
 `{artifactKey}`, `{artifactTitle}`, and `{artifactZip}` into the configured
-command. `config/local.example.json` shows the shape for an MCP bridge.
+command. Add your service's URL prefix to `artifactUrlPrefixes` to discover
+published artifacts automatically. `config/local.example.json` shows both settings.
