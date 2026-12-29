@@ -18,6 +18,8 @@ const QUICK_CHAT_LABELS = { jira: "Open to the side", dashboard: "Open in Dashbo
 const CLOSED_CHATS = "boardino.closedChatTabs";
 const CHAT_SURFACES = { dashboard: "boardino.nativeChat", jira: "boardino.jiraChat" };
 const CHAT_REQUESTS = { dashboard: "boardino.chatRequest", jira: "boardino.jiraChatRequest" };
+const GITHUB_ISSUE = "boardino.githubIssue";
+const PR_CACHE = new Map();
 const RENDER_TIMEOUT_MS = 60000;
 const pendingChatTerminals = new Map();
 const resolvedChatTerminals = new Map();
@@ -133,6 +135,12 @@ export default class JiraDashboard extends View {
   init(_props, cx) {
     this.p = props() ?? {};
     this.key = this.p.key;
+    if (this.p.githubPane) {
+      const cached = PR_CACHE.get(this.key);
+      this.prData = cached?.data ?? null;
+      if (!cached || Date.now() - cached.at > 60000) this.loadPullRequests(cx);
+      return;
+    }
     this.dashboardSpaceId = spaces().find((item) => item.active)?.id ?? null;
     if (this.p.chatMenu) {
       this.agents = (shared("new-menu.agents")?.[spaces().find((space) => space.active)?.machine ?? ""] ?? []);
@@ -335,6 +343,52 @@ export default class JiraDashboard extends View {
     });
   }
 
+  loadPullRequests(cx) {
+    if (this.prLoading) return;
+    this.prLoading = true;
+    this.prError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const result = await exec(BIN(), ["prs", "--key", this.key, "--json"], { timeout: 30000 });
+        if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
+        const data = JSON.parse(result.stdout);
+        if (!this.prData || data.pullRequests.length || Object.keys(data.errors).length < 2) this.prData = data;
+        else this.prError = Object.entries(data.errors).map(([source, error]) => `${source}: ${error}`).join("\n");
+        if (!Object.keys(data.errors).length) {
+          PR_CACHE.set(this.key, { data, at: Date.now() });
+          if (PR_CACHE.size > MAX_DASHBOARD_CACHE) PR_CACHE.delete(PR_CACHE.keys().next().value);
+        }
+      } catch (error) {
+        this.prError = String(error?.message ?? error);
+      } finally {
+        this.prLoading = false;
+        cx.notify();
+      }
+    });
+  }
+
+  pullRequestPane(t) {
+    const entries = this.prData?.pullRequests ?? [];
+    const errors = Object.entries(this.prData?.errors ?? {});
+    const warning = this.prError ?? errors.map(([source, error]) => `${source}: ${error}`).join("\n");
+    return v_flex().size_full().min_h(0).bg(t.background)
+      .child(h_flex().h(42).px(10).gap(6).items_center().flex_none().border_b(1).border_color(t.border)
+        .child(div().flex_1().min_w(0).text_size(12).font_semibold().text_color(t.foreground).child(`${this.key} pull requests`))
+        .child(this.button(t, "boardino-pr-refresh", this.prLoading ? "Refreshing…" : "Refresh", (_e, cx) => this.loadPullRequests(cx))))
+      .child(v_flex().flex_1().min_h(0).gap(6).p(10).overflow_y_scrollbar()
+        .when(Boolean(warning), (el) => el.child(div().text_size(11).text_color(t.blocked).whitespace_normal().child(warning)))
+        .when(!entries.length, (el) => el.child(div().text_size(11).text_color(t.dim)
+          .child(this.prLoading ? "Looking for pull requests…" : warning ? "No available pull requests." : "No linked or matching pull requests found.")))
+        .children(entries.map((pr) => v_flex().id(`boardino-pr-${pr.repository}-${pr.number}`).p(8).gap(4)
+          .flex_none().rounded(6).bg(t.raised).hover((el) => el.bg(t.hover)).cursor_pointer()
+          .on_click(() => exec("open", [pr.url]))
+          .child(div().text_size(12).text_color(t.foreground).whitespace_normal().child(pr.title ?? `Pull request #${pr.number}`))
+          .child(div().text_size(10).text_color(t.dim).child(
+            [`${pr.repository} #${pr.number}`, pr.state, pr.linked ? "Linked in Jira" : "Ticket key match"].filter(Boolean).join(" · "),
+          )))));
+  }
+
   saveCache() {
     if (!this.key) return;
     this.dashboardCache.set(this.key, {
@@ -449,12 +503,20 @@ export default class JiraDashboard extends View {
     const pending = shared(CHAT_REQUESTS[surface]);
     const owner = this.activeDashboardTab()?.id;
     const tabs = jira
-      ? [this.workspaceTab(t, "jira", "Jira", !this.p.chatId, svg("mods/strip-tabs/square-kanban.svg").size(13).text_color(t.accent),
+      ? [this.workspaceTab(t, "jira", "Jira", !this.p.chatId && !this.p.githubActive, svg("mods/strip-tabs/square-kanban.svg").size(13).text_color(t.accent),
         () => {
+          setShared(GITHUB_ISSUE, null);
           setShared("boardino.jiraChatRequest", null);
           const current = shared(CHAT_SURFACES.jira);
           if (current?.tab === this.p.ownerTab) setShared(CHAT_SURFACES.jira, { ...current, visible: false });
-        })]
+        }),
+        this.workspaceTab(t, "github", "GitHub", this.p.githubActive, svg("mods/workspace-chrome/git-branch.svg").size(13).text_color(t.accent),
+          () => {
+            setShared("boardino.jiraChatRequest", null);
+            const current = shared(CHAT_SURFACES.jira);
+            if (current?.tab === this.p.ownerTab) setShared(CHAT_SURFACES.jira, { ...current, visible: false });
+            setShared(GITHUB_ISSUE, this.key);
+          })]
       : [this.workspaceTab(t, "overview", `${this.key} Dashboard`, this.sectionId === "overview", svg("mods/strip-tabs/square-kanban.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("overview", clickCx))];
     if (!jira) {
       tabs.push(this.workspaceTab(t, "artifacts", `${this.key} Artifacts`, this.sectionId === "artifacts", svg("mods/workspace-chrome/file-text.svg").size(13).flex_none().text_color(t.accent), (_e, clickCx) => this.showSection("artifacts", clickCx)));
@@ -754,6 +816,7 @@ export default class JiraDashboard extends View {
         }
       }
       if (surface === "jira") {
+        setShared(GITHUB_ISSUE, null);
         const issue = shared("jira.issue");
         if ((typeof issue === "string" ? issue : issue?.key) !== this.key) {
           setShared("jira.issue", { key: this.key, title: this.p.title ?? this.key });
@@ -1258,6 +1321,7 @@ export default class JiraDashboard extends View {
 
   render(cx) {
     const t = theme();
+    if (this.p.githubPane) return this.pullRequestPane(t);
     if (this.p.quickChatMenu) return this.quickChatMenu(t);
     if (this.p.chatMenu) {
       const { chat, surface } = this.p.chatMenu;
