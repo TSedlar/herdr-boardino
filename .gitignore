@@ -10,3 +10,6 @@ local.json
 __pycache__/
 *.py[cod]
 .DS_Store
+local-boards.json
+local-boards.write.lock
+local-boards.tmp

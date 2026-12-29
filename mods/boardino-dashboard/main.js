@@ -137,6 +137,16 @@ function when(iso) {
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 
+function isLocalItem(key) {
+  return Boolean(shared("boardino.localBoards")?.boards.some((board) => board.cards.some((card) => card.key === key)));
+}
+
+function itemIntroduction(key, title, agentName) {
+  if (!isLocalItem(key)) return `We are working on Jira ${key}: ${title}.`;
+  const command = "~/.config/boardino/bin/boardino";
+  return `We are working on ${key}: ${title}. It is a local Boardino item, not a Jira issue. Read it with: ${command} view --key ${key}. Comment on it with: ${command} comment --key ${key} --agent "${agentName}" --body "...". When asked to move it, use: ${command} transition --key ${key} --status "To Do|In Progress|Done".`;
+}
+
 export default class JiraDashboard extends View {
   init(_props, cx) {
     this.p = props() ?? {};
@@ -231,6 +241,7 @@ export default class JiraDashboard extends View {
     cx.timer.every(REFRESH_MS, (cx) => {
       this.loadArtifacts(cx);
       this.loadChats(cx);
+      if (isLocalItem(this.key)) this.load(cx);
       cx.notify();
     });
   }
@@ -555,7 +566,7 @@ export default class JiraDashboard extends View {
     const pending = shared(CHAT_REQUESTS[surface]);
     const owner = this.activeDashboardTab()?.id;
     const tabs = jira
-      ? [this.workspaceTab(t, "jira", "Jira", !this.p.chatId && !this.p.githubActive, svg("mods/boardino-tabs/square-kanban.svg").size(13).text_color(t.accent),
+      ? [this.workspaceTab(t, "jira", isLocalItem(this.key) ? "Item" : "Jira", !this.p.chatId && !this.p.githubActive, svg("mods/boardino-tabs/square-kanban.svg").size(13).text_color(t.accent),
         () => {
           setShared(GITHUB_ISSUE, null);
           setShared("boardino.jiraChatRequest", null);
@@ -968,7 +979,7 @@ export default class JiraDashboard extends View {
     for (let index = 2; unavailable.has(name); index++) name = `${base} ${index}`;
     this.creatingChatNames.add(name);
     const title = this.data?.fields?.summary ?? this.p.title ?? this.key;
-    const task = agent.key === DASHBOARD_TERMINAL.key ? "" : `We are working on Jira ${this.key}: ${title}. Keep this chat focused on this item and its implementation, decisions, and artifacts. If you create a whiteboard, document, slideshow, spreadsheet, or HTML page, register it with Boardino using: ~/.config/boardino/bin/boardino artifact create --key ${this.key} --kind <whiteboard|document|slideshow|spreadsheet|html> --title "..."`;
+    const task = agent.key === DASHBOARD_TERMINAL.key ? "" : `${itemIntroduction(this.key, title, agent.name)} Keep this chat focused on this item and its implementation, decisions, and artifacts. If you create a whiteboard, document, slideshow, spreadsheet, or HTML page, register it with Boardino using: ~/.config/boardino/bin/boardino artifact create --key ${this.key} --kind <whiteboard|document|slideshow|spreadsheet|html> --title "..."`;
     cx.spawn(async (cx) => {
       try {
         const result = await exec(BIN(), ["chat", "create", "--key", this.key, "--name", name, "--agent-key", agent.key, "--agent", agent.name, "--body", task, "--json"], { timeout: 30000 });
@@ -1394,7 +1405,7 @@ export default class JiraDashboard extends View {
       const { chat, surface } = this.p.chatMenu;
       const to = surface === "jira" ? "dashboard" : "jira";
       return v_flex().w_full().p(5).bg(t.popover)
-        .child(this.button(t, "move-chat-tab", to === "jira" ? "Move to Jira pane" : "Move to dashboard",
+        .child(this.button(t, "move-chat-tab", to === "jira" ? isLocalItem(this.key) ? "Move to item pane" : "Move to Jira pane" : "Move to dashboard",
           (_event, clickCx) => to === "dashboard"
             ? this.queueQuickChat({ chat }, clickCx, "dashboard")
             : this.showChatTerminal(chat, clickCx, to)));
@@ -1427,7 +1438,7 @@ export default class JiraDashboard extends View {
     const d = this.data;
     const jiraUrl = d?.url ?? this.p.url;
     const fields = d?.fields ?? {};
-    const title = fields.summary ?? this.p.title ?? this.key ?? "Jira item";
+    const title = fields.summary ?? this.p.title ?? this.key ?? "Item";
     const statusName = fields.status?.name ?? "Unknown";
     const assigneeName = fields.assignee?.displayName ?? "Unassigned";
     const { activeChats, archivedChats } = chatLists;
@@ -1456,7 +1467,7 @@ export default class JiraDashboard extends View {
     const context = v_flex().gap(6)
       .child(div().text_size(11).font_semibold().text_color(t.muted).child("ITEM CONTEXT"))
       .child(div().text_size(12.5).text_color(t.foreground).child(title))
-      .child(div().text_size(11.5).text_color(t.dim).child(d ? `${statusName} · ${assigneeName}` : (this.error ?? (this.loading ? "Loading Jira details…" : "Jira details unavailable"))));
+      .child(div().text_size(11.5).text_color(t.dim).child(d ? `${statusName} · ${assigneeName}` : (this.error ?? (this.loading ? "Loading details…" : "Details unavailable"))));
     const sectionBody = this.sectionId === "chats"
       ? v_flex().flex_1().min_h(0).child(this.chatWorkspace(t))
       : v_flex().gap(18).child(chatSection).child(artifactSection).child(context);

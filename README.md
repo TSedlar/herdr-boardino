@@ -104,10 +104,29 @@ separate runtime modules because that is how Herdr layouts compose panels; this
 directory is the single release bundle for them.
 
 Use **Create Board** in the board picker for a host-local board with To Do,
-In Progress, and Done lanes. Expand a lane and use **+ Card** to add work.
-Click a local card to edit its title or drag it to change lanes. Right-click
-a local board to delete it after confirmation. Right-clicking a Jira board
-can remove it from the local picker without changing Jira.
+In Progress, and Done lanes. Give it a name and a ticket ID such as `DOC`, and its
+items are numbered `DOC-1`, `DOC-2`, and so on. Leave the ticket ID empty to use
+letters from the board name. Use **+ Card** in a lane to add an item.
+
+Local items open in the same details pane as Jira items, with a status, type,
+priority, assignee, due date, description, comments, chats, and a dashboard.
+**Edit** changes the details or deletes the item. Drag a card, or pick a status in
+the pane, to move it. Right-click a local board to change its name or ticket ID, or
+to delete it. Changing the ticket ID renumbers its items and keeps their chats and
+artifacts. Right-clicking a Jira board can remove it from the local picker without
+changing Jira.
+
+Local boards are stored in `~/.config/boardino/data/local-boards.json`. Agents and
+scripts can use the same commands for local and Jira items:
+
+```bash
+boardino view --key DOC-1 --json
+boardino comment --key DOC-1 --body "Outline is ready"
+boardino transition --key DOC-1 --status "In Progress"
+```
+
+`boardino item create --board DOC --title "..."` adds a local item, and
+`boardino item update --key DOC-1 --priority High` changes one.
 
 Boardino caches each board overview locally and keeps stale cards visible while
 the next refresh runs. The overview uses one bulk Jira search; parent links for
@@ -165,7 +184,7 @@ one. Claude Code or Codex may ask you to trust a folder on the first run, and yo
 usual permission settings apply. Deleting an agent ends its chats but keeps its folder.
 
 The magnifying glass next to the Proactive Agents item searches recent saved Claude Code
-and Codex conversations, Jira issues, and local task titles. Enter a query and
+and Codex conversations, Jira issues, and local items. Enter a query and
 press Enter or click **Search**. Toggle **Regex** to use a case-insensitive pattern.
 Use **All**, **Chats**, **Epics**, **Tickets**, and **Tasks** to filter results.
 Text queries use Jira's search index. Jira regex checks keys, titles, and

@@ -3,7 +3,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
-import { closeOverlay, exec, home, openOverlay, panes, props, settings, shared, setShared, run, spaces, theme } from "herdr";
+import { checking, closeOverlay, exec, home, openOverlay, panes, props, settings, shared, setShared, run, spaces, theme } from "herdr";
 
 const BIN = () => `${home()}/.config/boardino/bin/boardino`;
 const POLL_MS = 5 * 60 * 1000;
@@ -18,11 +18,13 @@ const LABEL_COLORS = {
   light: ["#145F8E", "#287340", "#6842A1", "#126F66", "#414DA3", "#346D5D", "#783B85", "#086787"],
 };
 const LOCAL_BOARDS = "boardino.localBoards";
+const LOCAL_POLL_MS = 15 * 1000;
 const LOCAL_LANES = [
   { id: "todo", name: "To Do", category: "new" },
   { id: "doing", name: "In Progress", category: "indeterminate" },
   { id: "done", name: "Done", category: "done" },
 ];
+const BOARD_FORMS = ["create-board", "edit-board"];
 
 function localState() {
   return shared(LOCAL_BOARDS) ?? { revision: 0, boards: [], hiddenJira: [] };
@@ -39,14 +41,33 @@ function localBoardData(board) {
     columns: LOCAL_LANES.map((lane) => ({
       ...lane,
       id: `${board.id}:${lane.id}`,
-      issues: board.cards.filter((card) => card.lane === lane.id)
-        .map((card) => ({ ...card, status: lane.name, category: lane.category, localBoardId: board.id })),
+      issues: board.cards.filter((card) => card.lane === lane.id),
     })),
   };
 }
 
-function localId() {
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+// Local boards live in the helper so agents can read them; shared state is a copy for drawing.
+async function callLocal(args) {
+  const { revision } = localState();
+  const result = await exec(BIN(), [...args, "--json"], { timeout: 30000 });
+  if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim().replace(/^boardino: /, ""));
+  const data = JSON.parse(result.stdout);
+  const state = localState();
+  const overtaken = args[1] === "list" && state.revision !== revision;
+  if (!overtaken && (!state.stored || JSON.stringify(state.boards) !== JSON.stringify(data.boards))) {
+    saveLocalState({ ...state, stored: true, boards: data.boards });
+  }
+  return data;
+}
+
+function loadLocal() {
+  const { stored, boards } = localState();
+  return callLocal(stored || !boards.length ? ["board", "list"] : ["board", "import", `--body=${JSON.stringify(boards)}`]);
+}
+
+function hidePanel() {
+  setShared("jira.issue", null);
+  run("layout.hide", { id: "panel" });
 }
 
 function ago(iso) {
@@ -97,11 +118,28 @@ export default class JiraBoardStrip extends View {
       const state = localState();
       if (state.revision !== this.localRevision) this.updateLocalBoards(state, cx);
     });
+    if (!checking()) {
+      this.syncLocal(cx);
+      cx.timer.every(LOCAL_POLL_MS, (cx) => {
+        if (localState().boards.length) this.syncLocal(cx);
+      });
+    }
     cx.timer.every(POLL_MS, (cx) => this.refresh(cx));
     cx.timer.every(1000, (cx) => {
       const selected = shared("jira.board") ?? this.defaultId;
       const board = this.boards.find((item) => item.id === selected);
       if (board && selected !== this.selectedId) this.select(board, cx, false);
+    });
+  }
+
+  syncLocal(cx) {
+    cx.spawn(async (cx) => {
+      try {
+        await loadLocal();
+      } catch (error) {
+        if (this.data?.board?.kind === "local") this.error = `Local boards unavailable: ${String(error?.message ?? error)}`;
+        cx.notify();
+      }
     });
   }
 
@@ -139,39 +177,66 @@ export default class JiraBoardStrip extends View {
 
   initOverlay(cx) {
     const p = props();
-    if (!["create-board", "create-card", "edit-card"].includes(this.overlay)) return;
-    this.input = InputState.new({ value: p.title ?? "" });
+    if (![...BOARD_FORMS, "create-card"].includes(this.overlay)) return;
+    this.input = InputState.new({ value: p.boardName ?? "" });
     this.input.on("submit", (_event, cx) => this.submitBoardAction(cx));
+    if (BOARD_FORMS.includes(this.overlay)) {
+      this.prefixInput = InputState.new({ value: p.prefix ?? "", placeholder: "DOC" });
+      this.prefixInput.on("submit", (_event, cx) => this.submitBoardAction(cx));
+      this.prefixInput.on("change", (_event, cx) => cx.notify());
+    }
     this.input.focus();
   }
 
   submitBoardAction(cx) {
+    if (this.submitting) return;
     const p = props();
-    const state = localState();
-    const board = state.boards.find((item) => item.id === p.boardId);
     const title = this.input?.value().trim();
     if (this.input && !title) {
-      this.formError = "Enter a name.";
+      this.formError = this.prefixInput ? "Enter a board name." : "Enter a title.";
       cx.notify();
       return;
     }
+    this.submitting = true;
+    this.formError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await this.runBoardAction(p, title);
+        closeOverlay(p.overlay);
+      } catch (error) {
+        this.formError = String(error?.message ?? error);
+      }
+      this.submitting = false;
+      cx.notify();
+    });
+  }
+
+  async runBoardAction(p, title) {
+    const prefix = this.prefixInput?.value().trim();
     if (this.overlay === "create-board") {
-      const id = `local-${localId()}`;
-      state.boards = [...state.boards, { id, name: title, kind: "local", cards: [] }];
+      const { id } = await callLocal(["board", "create", `--name=${title}`, `--prefix=${prefix}`]);
       setShared("jira.board", id);
       setShared("jira.board.name", title);
-    } else if (this.overlay === "delete-board") {
-      if (p.kind === "local") state.boards = state.boards.filter((item) => item.id !== p.boardId);
-      else state.hiddenJira = [...new Set([...state.hiddenJira, p.boardId])];
-    } else if (board && this.overlay === "create-card") {
-      const lane = LOCAL_LANES.find((item) => item.id === p.lane);
-      if (lane) board.cards.push({ key: `local-card-${localId()}`, title, lane: lane.id });
-    } else if (board && this.overlay === "edit-card") {
-      const card = board.cards.find((item) => item.key === p.cardKey);
-      if (card) card.title = title;
+    } else if (this.overlay === "edit-board") {
+      const previous = shared("jira.issue")?.key;
+      await callLocal(["board", "update", "--board", p.boardId, `--name=${title}`, `--prefix=${prefix}`]);
+      const cards = localState().boards.find((board) => board.id === p.boardId)?.cards ?? [];
+      const renamed = previous?.startsWith(`${p.prefix}-`)
+        && cards.find((card) => card.key.split("-").pop() === previous.split("-").pop());
+      if (renamed) setShared("jira.issue", { key: renamed.key, title: renamed.title });
+    } else if (this.overlay === "create-card") {
+      const { key } = await callLocal(["item", "create", "--board", p.boardId, `--title=${title}`, "--status", p.lane]);
+      this.selectIssue({ key, title });
+    } else if (p.kind === "local") {
+      const selected = shared("jira.issue")?.key;
+      const cards = localState().boards.find((board) => board.id === p.boardId)?.cards ?? [];
+      await callLocal(["board", "delete", "--board", p.boardId]);
+      if (cards.some((card) => card.key === selected)) hidePanel();
+    } else {
+      const state = localState();
+      saveLocalState({ ...state, hiddenJira: [...new Set([...state.hiddenJira, p.boardId])] });
     }
-    saveLocalState(state);
-    closeOverlay(p.overlay);
   }
 
   renderBoardAction(t) {
@@ -181,6 +246,10 @@ export default class JiraBoardStrip extends View {
       .cursor_pointer().hover((el) => el.opacity(0.85)).on_click(action).child(label);
     if (this.overlay === "board-menu") {
       return v_flex().w_full().p(5).bg(t.popover).text_size(12)
+        .when(p.kind === "local", (el) => el.child(button("boardino-edit-menu", "Edit Board…", false, () => {
+          closeOverlay(p.overlay);
+          this.openBoardAction("edit-board", { boardId: p.boardId, boardName: p.boardName, prefix: p.prefix });
+        })))
         .child(button("boardino-delete-menu", p.kind === "local" ? "Delete Board…" : "Remove Board…", false, () => {
           closeOverlay(p.overlay);
           this.openBoardAction("delete-board", { boardId: p.boardId, boardName: p.boardName, kind: p.kind });
@@ -189,20 +258,27 @@ export default class JiraBoardStrip extends View {
     const deleting = this.overlay === "delete-board";
     const removing = deleting && p.kind !== "local";
     const label = removing ? "Remove Board" : deleting ? "Delete Board"
-      : this.overlay === "create-board" ? "Create Board" : this.overlay === "create-card" ? "Add Card" : "Edit Card";
+      : this.overlay === "create-board" ? "Create Board" : this.overlay === "edit-board" ? "Edit Board" : "Add Card";
     const detail = removing ? `Remove “${p.boardName}” from this Boardino picker? The Jira board will remain.`
-      : deleting ? `Delete “${p.boardName}” and all its local cards? This cannot be undone.`
-        : this.overlay === "create-board" ? "This board and its cards are stored on this Herdr host." : "";
+      : deleting ? `Delete “${p.boardName}” and all its items? This cannot be undone. Linked chats and artifacts are kept.`
+        : this.overlay === "create-board" ? "This board and its items are stored on this Herdr host." : "";
+    const prefix = this.prefixInput?.value().trim().toUpperCase().replace(/-\*?$/, "");
+    const numbering = prefix ? `Items are numbered ${prefix}-1, ${prefix}-2, and so on.${this.overlay === "edit-board" && prefix !== p.prefix ? " Existing items change too." : ""}`
+      : "Leave empty to use letters from the board name.";
     return v_flex().w_full().p(16).gap(10).bg(t.popover).text_color(t.foreground).text_size(12)
       .child(div().text_size(15).font_semibold().child(label))
       .when(Boolean(detail), (el) => el.child(div().text_color(t.muted).child(detail)))
       .when(Boolean(this.input), (el) => el
-        .child(div().text_color(t.muted).child(this.overlay === "create-board" ? "Board name" : "Card title"))
+        .child(div().text_color(t.muted).child(this.prefixInput ? "Board name" : "Title"))
         .child(Input.new(this.input).h(34).px(8).rounded(6).border_1().border_color(t.input).bg(t.background)))
+      .when(Boolean(this.prefixInput), (el) => el
+        .child(div().text_color(t.muted).child("Ticket ID"))
+        .child(Input.new(this.prefixInput).h(34).px(8).rounded(6).border_1().border_color(t.input).bg(t.background))
+        .child(div().text_size(11).text_color(t.dim).child(numbering)))
       .when(Boolean(this.formError), (el) => el.child(div().text_color(t.blocked).child(this.formError)))
       .child(h_flex().gap(8).justify_end()
         .child(button("boardino-board-cancel", "Cancel", false, () => closeOverlay(p.overlay)))
-        .child(button("boardino-board-submit", this.overlay === "edit-card" ? "Save" : label, true,
+        .child(button("boardino-board-submit", this.submitting ? "Saving…" : this.overlay === "edit-board" ? "Save" : label, true,
           (_event, cx) => this.submitBoardAction(cx))));
   }
 
@@ -336,7 +412,7 @@ export default class JiraBoardStrip extends View {
     }
     const collapsed = { ...this.collapsed };
     for (const column of viewData.columns ?? []) {
-      if (!(column.id in collapsed)) collapsed[column.id] = !(column.issues ?? []).length;
+      if (!(column.id in collapsed)) collapsed[column.id] = viewData.board.kind !== "local" && !(column.issues ?? []).length;
     }
     this.collapsed = collapsed;
     localStorage.setItem("jira.collapsed", JSON.stringify(collapsed));
@@ -453,15 +529,8 @@ export default class JiraBoardStrip extends View {
       return;
     }
     if (drag.issue.localBoardId) {
-      const state = localState();
-      const board = state.boards.find((item) => item.id === drag.boardId);
-      const lane = LOCAL_LANES.find((item) => target.id === `${board?.id}:${item.id}`);
-      const card = board?.cards.find((item) => item.key === drag.issue.key);
-      if (lane && card) {
-        card.lane = lane.id;
-        saveLocalState(state);
-        this.updateLocalBoards(localState(), cx);
-      } else cx.notify();
+      const lane = LOCAL_LANES.find((item) => target.id === `${drag.boardId}:${item.id}`);
+      if (lane) this.moveLocalItem(drag.issue.key, lane, cx);
       return;
     }
     if (!target.transitionStatus) {
@@ -481,6 +550,22 @@ export default class JiraBoardStrip extends View {
         this.error = `Move failed: ${String(e?.message ?? e)}`;
       } finally {
         this.transitioning = null;
+        cx.notify();
+      }
+    });
+  }
+
+  moveLocalItem(key, lane, cx) {
+    const state = localState();
+    const move = (card) => card.key === key ? { ...card, lane: lane.id, status: lane.name, category: lane.category } : card;
+    saveLocalState({ ...state, boards: state.boards.map((board) => ({ ...board, cards: board.cards.map(move) })) });
+    this.updateLocalBoards(localState(), cx);
+    cx.spawn(async (cx) => {
+      try {
+        await callLocal(["item", "update", "--key", key, "--status", lane.id]);
+      } catch (error) {
+        await loadLocal().catch(() => {});
+        this.error = `Move failed: ${String(error?.message ?? error)}`;
         cx.notify();
       }
     });
@@ -508,7 +593,7 @@ export default class JiraBoardStrip extends View {
     const syncing = this.refreshingBoards.has(board.id);
     const menu = (_event, cx) => {
       cx.stop_propagation();
-      this.openBoardAction("board-menu", { boardId: board.id, boardName: board.name, kind: board.kind ?? "jira" });
+      this.openBoardAction("board-menu", { boardId: board.id, boardName: board.name, prefix: board.project, kind: board.kind ?? "jira" });
     };
     if (this.boardsCollapsed) {
       return h_flex().id(`jira-board-${board.id}`).size(30).flex_none().items_center().justify_center().rounded(6)
@@ -526,7 +611,7 @@ export default class JiraBoardStrip extends View {
       .cursor_pointer().on_click(() => this.select(board, cx))
       .child(svg("mods/boardino-tabs/square-kanban.svg").size(13))
       .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(labelColor).child(board.name))
-      .child(div().text_size(9).text_color(t.dim).child(board.kind === "local" ? "LOCAL" : board.project ?? ""))
+      .child(div().text_size(9).text_color(t.dim).child(board.kind === "local" ? `${board.project ?? ""} · LOCAL` : board.project ?? ""))
       .when(board.kind !== "local", (el) => el.child(h_flex().id(`jira-board-sync-${board.id}`).size(20).flex_none().items_center().justify_center().rounded(4)
         .hover((s) => s.bg(t.hover)).cursor_pointer().tooltip(syncing ? `Syncing ${board.name}…` : `Sync ${board.name}`)
         .on_click((_e, clickCx) => { clickCx.stop_propagation(); this.syncBoard(board, clickCx); })
@@ -607,28 +692,27 @@ export default class JiraBoardStrip extends View {
   }
 
   issueCard(t, issue, columnId, compact = false) {
-    return v_flex().id(`boardino-issue-${issue.key}`).min_h(issue.localBoardId ? 42 : compact ? 66 : CARD_H).flex_none().px(8).py(5).rounded(7)
+    return v_flex().id(`boardino-issue-${issue.key}`).min_h(compact ? 66 : CARD_H).flex_none().px(8).py(5).rounded(7)
       .border_1().border_color(t.border).bg(t.raised).cursor_pointer()
-      .hover((s) => s.bg(t.hover)).tooltip(issue.localBoardId ? issue.title : `${issue.key} · ${issue.status}\n${issue.title}`)
+      .hover((s) => s.bg(t.hover)).tooltip(`${issue.key} · ${issue.status}\n${issue.title}`)
       .when(this.drag?.issue.key === issue.key, (el) => el.opacity(0.55))
       .on_mouse_down("left", (event, cx) => { cx.stop_propagation(); this.beginDrag(issue, columnId, event, cx); })
       .on_click((_e, cx) => {
         cx.stop_propagation();
         if (this.suppressClick) { this.suppressClick = false; return; }
-        if (issue.localBoardId) this.openBoardAction("edit-card", { boardId: issue.localBoardId, cardKey: issue.key, title: issue.title });
-        else this.selectIssue(issue);
+        this.selectIssue(issue);
       })
-      .when(!issue.localBoardId, (el) => el.child(h_flex().min_h(15).gap(6).items_center()
+      .child(h_flex().min_h(15).gap(6).items_center()
         .child(div().text_size(10.5).font_medium().text_color(t.muted).child(issue.key))
         .child(div().flex_1())
         .when(!compact && Boolean(issue.parent?.key), (el) => el
           .child(div().max_w(150).tooltip(`${issue.parent.key} · ${issue.parent.title}`)
             .text_size(9.5).text_color(t.accent).child(`${issue.parent.key} · ${issue.parent.title}`)))
-        .child(div().size(7).rounded(4).bg(colorFor(t, issue.category)))))
+        .child(div().size(7).rounded(4).bg(colorFor(t, issue.category))))
       .child(div().min_w(0).text_size(11.5).text_color(t.foreground).child(issue.title))
-      .when(!issue.localBoardId, (el) => el.child(h_flex().min_h(13).gap(5).items_center()
+      .child(h_flex().min_h(13).gap(5).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(9.5).text_color(t.dim).child(issue.status))
-        .child(div().text_size(9.5).text_color(t.dim).child(issue.assignee))));
+        .child(div().text_size(9.5).text_color(t.dim).child(issue.assignee)));
   }
 
   groupCard(t, group, columnId) {

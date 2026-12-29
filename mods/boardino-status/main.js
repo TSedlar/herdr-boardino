@@ -76,17 +76,6 @@ export default class BoardinoStatus extends View {
     }
     const regex = this.regex;
     const options = ["search", `--body=${query}`, ...(regex ? ["--regex"] : [])];
-    const tasks = [];
-    let taskBytes = 0;
-    for (const board of shared("boardino.localBoards")?.boards ?? []) {
-      for (const card of board.cards ?? []) {
-        const task = { id: card.key, title: card.title, boardId: board.id, boardName: board.name };
-        taskBytes += JSON.stringify(task).length;
-        if (taskBytes > 6000) break;
-        tasks.push(task);
-      }
-      if (taskBytes > 6000) break;
-    }
     this.searchPending = 2;
     this.lastRegex = regex;
     cx.notify();
@@ -94,7 +83,6 @@ export default class BoardinoStatus extends View {
       cx.spawn(async (cx) => {
         try {
           const args = [...options, "--search-source", source];
-          if (source === "chats") args.push("--local-tasks", JSON.stringify(tasks));
           const result = await exec(BIN(), args, { timeout: 26000 });
           if (generation !== this.searchRun) return;
           if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
@@ -115,12 +103,7 @@ export default class BoardinoStatus extends View {
     const active = spaces().find((space) => space.active);
     if (row.kind === "Chat" && !active) return;
     closeOverlay(this.p.overlay);
-    if (row.boardId) {
-      setShared("jira.board", row.boardId);
-      openOverlay({ mod: "boardino-board-strip", kind: "dialog", width: 360,
-        props: { boardinoAction: "edit-card", boardId: row.boardId, cardKey: row.id, title: row.title } });
-      return;
-    }
+    if (row.boardId) setShared("jira.board", row.boardId);
     if (row.kind !== "Chat") {
       setShared("boardino.githubIssue", null);
       const side = shared("boardino.jiraChat");

@@ -1,16 +1,15 @@
 """Proactive agents: saved personas that run on a schedule or when watched items change."""
 
 import argparse
-from contextlib import contextmanager
 from datetime import datetime, timedelta
-import fcntl
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
 import time
 import uuid
+
+from boardino_store import JsonStore
 
 CLAUDE = "claude"
 CODEX = "codex"
@@ -197,7 +196,7 @@ def resume_argv(agent, run):
 
 class Agents:
     def __init__(self, path, workspaces, terminals=None, clock=time.time, watchers=None, find_session=None):
-        self.path = Path(path)
+        self.store = JsonStore(path, {"agents": [], "runs": []})
         self.workspaces = Path(workspaces)
         self.terminals = terminals or Terminals()
         self.clock = clock
@@ -205,32 +204,10 @@ class Agents:
         self.find_session = find_session or (lambda *_args: None)
 
     def read(self):
-        if not self.path.exists():
-            return {"agents": [], "runs": []}
-        try:
-            return json.loads(self.path.read_text())
-        except (OSError, json.JSONDecodeError) as exc:
-            raise RuntimeError(f"invalid {self.path}: {exc}") from exc
+        return self.store.read()
 
-    @contextmanager
-    def _lock(self, name, wait=True):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.path.with_suffix(f".{name}.lock"), "w") as handle:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-            except BlockingIOError:
-                yield False
-                return
-            yield True
-
-    @contextmanager
     def change(self):
-        with self._lock("write"):
-            data = self.read()
-            yield data
-            temporary = self.path.with_suffix(".tmp")
-            temporary.write_text(json.dumps(data, indent=2) + "\n")
-            os.replace(temporary, self.path)
+        return self.store.change()
 
     @staticmethod
     def _find(rows, row_id, what):
@@ -417,7 +394,7 @@ class Agents:
 
     def tick(self, viewing=None):
         """Start whatever is due. Reads only; no model runs unless an agent has work to do."""
-        with self._lock("tick", wait=False) as mine:
+        with self.store.lock("tick", wait=False) as mine:
             if not mine:
                 return {"started": [], **self.listing()}
             found = self._watch([a for a in self.read()["agents"] if a["enabled"]])

@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import boardino_agents
+import boardino_local
 from boardino_discovery import HTML_SUFFIXES, Discovery
 from boardino_draft import prefill_in_background
 from boardino_github import pull_requests
@@ -29,6 +30,7 @@ CONFIG = Path(os.environ.get("HERDR_JIRA_BOARDS", BOARDINO_CONFIG / "jira-boards
 ARTIFACTS = Path(os.environ.get("BOARDINO_ARTIFACTS", STATE / "artifacts.json"))
 LOCAL_CONFIG = Path(os.environ.get("BOARDINO_LOCAL_CONFIG", STATE / "local.json"))
 CHATS = Path(os.environ.get("BOARDINO_CHATS", STATE / "chats.json"))
+LOCAL_BOARDS = Path(os.environ.get("BOARDINO_LOCAL_BOARDS", STATE / "local-boards.json"))
 AGENTS = Path(os.environ.get("BOARDINO_AGENTS", STATE / "agents.json"))
 
 
@@ -41,7 +43,7 @@ def read_config():
     try:
         data = json.loads(CONFIG.read_text())
     except FileNotFoundError:
-        fail(f"missing {CONFIG}")
+        return {}, []
     except json.JSONDecodeError as exc:
         fail(f"invalid {CONFIG}: {exc}")
     boards = [b for b in data.get("boards", []) if b.get("id") and b.get("name") and b.get("boardId")]
@@ -502,6 +504,28 @@ def artifact_delete(artifact_id):
     return {"deleted": artifact_id}
 
 
+def local_boards():
+    return boardino_local.LocalBoards(LOCAL_BOARDS, lambda: [b["project"] for b in read_config()[1] if b.get("project")])
+
+
+def rename_links(keys):
+    """Keep chats and artifacts attached to items whose keys changed."""
+    for read, write in ((read_chats, write_chats), (read_artifacts, write_artifacts)):
+        records = read()
+        linked = [record for record in records if record.get("key") in keys]
+        for record in linked:
+            record["key"] = keys[record["key"]]
+        if linked:
+            write(records)
+
+
+def local_main(argv):
+    try:
+        boardino_local.main(argv, local_boards(), rename_links)
+    except (RuntimeError, OSError, ValueError) as exc:
+        fail(str(exc))
+
+
 def agents_main(argv):
     def boards():
         return read_config()[1]
@@ -520,9 +544,19 @@ def agents_main(argv):
         fail(str(exc))
 
 
+LOCAL_ACTIONS = {
+    "view": lambda _local, _args: None,
+    "transition": lambda local, args: local.update_item(args.key, {"status": args.status or ""}),
+    "comment": lambda local, args: local.comment(args.key, args.body, args.agent),
+}
+
+
 def main():
     if sys.argv[1:2] == ["agents"]:
         agents_main(sys.argv[2:])
+        return
+    if sys.argv[1:2] in (["board"], ["item"]):
+        local_main(sys.argv[1:])
         return
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("boards", "sync", "hydrate", "view", "prs", "search", "transition", "comment", "artifact", "chat", "local"))
@@ -549,7 +583,6 @@ def main():
     parser.add_argument("--scheme", choices=("light", "dark"), default="dark")
     parser.add_argument("--keys")
     parser.add_argument("--search-source", choices=("chats", "jira"))
-    parser.add_argument("--local-tasks", default="[]")
     parser.add_argument("--regex", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
@@ -559,9 +592,7 @@ def main():
             pattern = matcher(query, args.regex)
             if args.search_source == "chats":
                 rows = search_chats(Path.home(), pattern, read_chats())
-                for task in json.loads(args.local_tasks):
-                    if (hit := snippet(pattern, f"{task['title']} {task['boardName']}")) is not None:
-                        rows.append({**task, "kind": "Task", "snippet": hit})
+                rows += local_boards().search(lambda text: snippet(pattern, text))
             elif args.search_source == "jira":
                 _, boards = read_config()
                 board_urls = {board.get("project"): board.get("url") for board in boards if board.get("url")}
@@ -579,12 +610,23 @@ def main():
         return
     if args.command == "prs":
         try:
-            print(json.dumps(pull_requests(args.key, lambda key: acli(
+            local = local_boards()
+            read_issue = local.view if local.has(args.key) else lambda key: acli(
                 "jira", "workitem", "view", key, "--fields", "description,comment,issuelinks", "--json", timeout=25,
-            ))))
+            )
+            print(json.dumps(pull_requests(args.key, read_issue)))
         except RuntimeError as exc:
             fail(str(exc))
         return
+    if args.command in LOCAL_ACTIONS:
+        try:
+            local = local_boards()
+            if local.has(args.key):
+                LOCAL_ACTIONS[args.command](local, args)
+                print(json.dumps(local.view(args.key)))
+                return
+        except RuntimeError as exc:
+            fail(str(exc))
     config, boards = read_config()
     default_board = config.get("default") or (boards[0]["id"] if boards else None)
     if args.command == "boards":
