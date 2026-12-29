@@ -139,7 +139,32 @@ session in that dashboard. Right-click an embedded agent terminal for pane contr
 A split session shows its pane count in the tab, such as **(2)**.
 Use **Toggle Board** beside the agent count to hide or show the board strip.
 
-The magnifying glass next to the agent count searches recent saved Claude Code
+### Proactive Agents
+
+**Proactive Agents** in the footer opens a dashboard of agents you define. Each
+has a role (its standing instructions), an optional task, and either Claude Code
+or Codex to run it. An agent can run its task:
+
+- when you click **Run now**
+- on a schedule: every few minutes or hours, daily, or on weekdays
+- when a Jira item is added to a board or changes status, or a pull request asks for your review
+
+Runs start in background terminals and never take over your screen. The footer
+shows how many are working, finished, or need you, and a notification opens the
+chat. Select an agent to see its chats; each opens as a tab, and **+** starts a new one.
+
+Schedules and checks run only while Herdr is open. A schedule missed while it was
+closed runs once when it opens. Jira and GitHub are checked at most every five
+minutes, without using a model, and the first check only records what is already there.
+GitHub checks need the `gh` CLI. An agent whose last automatic run is still going, or needs
+you, waits. Its next automatic run closes the previous finished terminal unless you
+replied to it or have it open; the chat stays in the list and can be resumed.
+
+An agent works in its own folder under `~/.config/boardino/agents` unless you choose
+one. Claude Code or Codex may ask you to trust a folder on the first run, and your
+usual permission settings apply. Deleting an agent ends its chats but keeps its folder.
+
+The magnifying glass next to the Proactive Agents item searches recent saved Claude Code
 and Codex conversations, Jira issues, and local task titles. Enter a query and
 press Enter or click **Search**. Toggle **Regex** to use a case-insensitive pattern.
 Use **All**, **Chats**, **Epics**, **Tickets**, and **Tasks** to filter results.

@@ -92,8 +92,8 @@ function nativeChatLayout(tree, chat) {
   main.children.splice(index + 1, 0,
     {
       id: "boardino-chat-tabs", type: "block", size: { px: 42 },
-      content: { mod: "boardino-dashboard", props: {
-        key: chat.key, title: chat.title ?? chat.key, nativeRail: true,
+      content: { mod: chat.railMod ?? "boardino-dashboard", props: {
+        ...(chat.agentId && { agentId: chat.agentId }), key: chat.key, title: chat.title ?? chat.key, nativeRail: true,
         ownerTab: chat.tab, chatId: chat.chatId, chatName: chat.chatName ?? "", agentKey: chat.agentKey ?? "",
         originalHidden: originalHidden ?? null,
       } },

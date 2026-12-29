@@ -138,8 +138,12 @@ function renamePane(view, cx) {
   const chat = view.p.paneRename;
   withMenuTask(view, cx, async () => {
     const result = await exec(`${home()}/.config/boardino/bin/boardino`,
-      ["chat", "update", "--id", chat.chatId, `--name=${name}`, "--json"], { timeout: 15000 });
+      [...(chat.agentId ? ["agents", "rename-run"] : ["chat", "update"]), "--id", chat.chatId, `--name=${name}`, "--json"], { timeout: 15000 });
     if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim() || "Could not rename the chat.");
+    const agents = chat.agentId && shared("boardino.agents");
+    if (agents) {
+      setShared("boardino.agents", { ...agents, runs: agents.runs.map((item) => item.id === chat.chatId ? { ...item, name } : item) });
+    }
     for (const key of ["boardino.nativeChat", "boardino.jiraChat"]) {
       const current = shared(key);
       if (current?.chatId === chat.chatId && current.key === chat.key) setShared(key, { ...current, chatName: name });

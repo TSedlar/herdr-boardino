@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import boardino_agents
 from boardino_discovery import HTML_SUFFIXES, Discovery
 from boardino_draft import prefill_in_background
 from boardino_github import pull_requests
@@ -28,6 +29,7 @@ CONFIG = Path(os.environ.get("HERDR_JIRA_BOARDS", BOARDINO_CONFIG / "jira-boards
 ARTIFACTS = Path(os.environ.get("BOARDINO_ARTIFACTS", STATE / "artifacts.json"))
 LOCAL_CONFIG = Path(os.environ.get("BOARDINO_LOCAL_CONFIG", STATE / "local.json"))
 CHATS = Path(os.environ.get("BOARDINO_CHATS", STATE / "chats.json"))
+AGENTS = Path(os.environ.get("BOARDINO_AGENTS", STATE / "agents.json"))
 
 
 def fail(message):
@@ -500,7 +502,28 @@ def artifact_delete(artifact_id):
     return {"deleted": artifact_id}
 
 
+def agents_main(argv):
+    def boards():
+        return read_config()[1]
+
+    agents = boardino_agents.Agents(
+        AGENTS, BOARDINO_CONFIG / "agents",
+        watchers={
+            "jira": lambda board: boardino_agents.board_items(sync(get_board(boards(), board))),
+            "reviews": lambda _target: boardino_agents.review_requests(),
+        },
+        find_session=lambda engine, task, after_ms: chat_discover(engine, task, after_ms)["sessionId"],
+    )
+    try:
+        boardino_agents.main(argv, agents, boards)
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        fail(str(exc))
+
+
 def main():
+    if sys.argv[1:2] == ["agents"]:
+        agents_main(sys.argv[2:])
+        return
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("boards", "sync", "hydrate", "view", "prs", "search", "transition", "comment", "artifact", "chat", "local"))
     parser.add_argument("artifact_action", nargs="?", choices=("list", "get", "create", "update", "export", "delete", "discover", "render", "draft"))

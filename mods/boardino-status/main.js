@@ -3,6 +3,7 @@ import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { agents, closeOverlay, exec, focused, home, keys, layout, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme } from "herdr";
 import { findNode, syncNativeChat } from "./chat-layout.js";
 import { initPaneMenu, renderPaneMenu } from "./pane-menu.js";
+import { initProactive, proactiveItem } from "./proactive.js";
 
 const CHAT_SURFACES = ["boardino.nativeChat", "boardino.jiraChat"];
 const SEARCH_TYPES = [["Chat", "Chats"], ["Epic", "Epics"], ["Ticket", "Tickets"], ["Task", "Tasks"]];
@@ -21,7 +22,7 @@ function choices() {
   const live = terminals();
   for (const surface of CHAT_SURFACES) {
     const chat = shared(surface);
-    if (!chat || !tabs.has(chat.tab)) continue;
+    if (!chat || chat.agentId || !tabs.has(chat.tab)) continue;
     const terminal = rows.get(chat.address)
       ?? live.find((item) => item.address === chat.address && item.state === "live" && item.status);
     if (!terminal) continue;
@@ -51,6 +52,7 @@ export default class BoardinoStatus extends View {
     }
     if (!this.p.switcher) {
       cx.timer.every(250, () => { this.nativeChatMounted = syncNativeChat(this.nativeChatMounted); });
+      initProactive(this, cx);
       return;
     }
     this.query = "";
@@ -278,6 +280,7 @@ export default class BoardinoStatus extends View {
           .on_mouse_down("left", (event, cx) => { cx.stop_propagation(); this.openSwitcher(event, list.length); }))
         .child(div().size(6).rounded(3).bg(t.dim)).child(`${list.length} ${list.length === 1 ? "agent" : "agents"}`)
         .when(needs > 0, (el) => el.child(div().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`))))
+      .child(proactiveItem(this, t))
       .child(div().id("boardino-global-search").size(22).flex().items_center().justify_center().rounded(4)
         .cursor_pointer().hover((el) => el.bg(t.hover)).tooltip("Global search")
         .on_click(() => openOverlay({ mod: "boardino-status", kind: "dialog", width: 640, height: 460, props: { search: true } }))

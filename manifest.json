@@ -7,6 +7,7 @@
     "mods/boardino-board-strip",
     "mods/boardino-issue-pane",
     "mods/boardino-dashboard",
+    "mods/boardino-agents",
     "mods/boardino-tabs",
     "mods/boardino-status"
   ],

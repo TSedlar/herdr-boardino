@@ -2,6 +2,9 @@ artifacts.json
 discovered.json
 pages/
 chats.json
+agents.json
+agents.*.lock
+agents.tmp
 exports/
 local.json
 __pycache__/
