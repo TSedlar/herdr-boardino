@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { agents, closeOverlay, exec, focused, home, keys, openOverlay, panes, props, run, setShared, shared, spaces, terminals, theme } from "herdr";
+import { agents, closeOverlay, exec, focused, home, keys, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme } from "herdr";
 
 const CHAT_SURFACES = ["boardino.nativeChat", "boardino.jiraChat"];
 const SEARCH_TYPES = [["Chat", "Chats"], ["Epic", "Epics"], ["Ticket", "Tickets"], ["Task", "Tasks"]];
@@ -201,10 +201,26 @@ export default class BoardinoStatus extends View {
     }
   }
 
+  openSwitcher(event, count) {
+    const zoom = settings().zoom || 1;
+    const { bounds, position } = event;
+    const anchorX = bounds ? bounds.x + bounds.width / 2 : position.x;
+    const anchorY = bounds?.y ?? position.y;
+    const width = Math.min(340, Math.max(1, (this.footerWidth ?? 356 * zoom) / zoom - 16));
+    const height = Math.min(59 + 32 * Math.min(count, 8), Math.max(1, anchorY / zoom - 12));
+    const x = Math.max(8 * zoom, Math.min(anchorX - 48 * zoom, (this.footerWidth ?? Infinity) - (width + 8) * zoom));
+    openOverlay({
+      mod: "boardino-status", kind: "popup", frame: "none", width, height,
+      at: { x, y: anchorY - (height + 4) * zoom },
+      props: { switcher: true, pointerX: Math.max(12, Math.min(width - 12, (anchorX - x) / zoom)) },
+    });
+  }
+
   switcher(t) {
     const rows = this.filtered();
     const current = focused()?.terminal;
-    return v_flex().size_full().min_h(0).p(8).gap(6).bg(t.popover).text_color(t.foreground)
+    const body = v_flex().flex_1().min_h(0).p(8).gap(6).rounded(8).border_1().border_color(t.border)
+      .bg(t.popover).text_color(t.foreground)
       .child(Input.new(this.input).h(32).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
         .when(!rows.length, (el) => el.child(div().p(8).text_size(11).text_color(t.dim).child("No matching agents")))
@@ -218,6 +234,9 @@ export default class BoardinoStatus extends View {
             .child(div().flex_1().min_w(0).truncate().text_size(12).child(row.name))
             .child(div().text_size(10).text_color(t[row.status] ?? t.dim).child(row.status ?? ""));
         })));
+    return v_flex().size_full().relative().pb(8).child(body)
+      .child(svg("mods/boardino-status/pointer.svg").absolute().left(this.p.pointerX - 9).bottom(0)
+        .w(18).h(9).text_color(t.popover));
   }
 
   render() {
@@ -230,12 +249,13 @@ export default class BoardinoStatus extends View {
     const shortcut = keys().find((key) => key.section === "global" && key.action === "app.palette")?.keys;
     const label = (icon, text) => h_flex().gap(6).items_center()
       .child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
-    return h_flex().size_full().px(14).gap(16).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
+    return h_flex().id("boardino-footer").size_full().px(14).gap(16).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
+      .on_size_change((size) => { this.footerWidth = size.width; })
       .child(label(space?.machine ? "server" : "monitor", space?.machine ?? "This computer"))
       .when(Boolean(space?.branch), (el) => el.child(label("branch", space.branch)))
       .child(h_flex().id("boardino-agent-switcher").gap(6).items_center().px(4).rounded(4)
         .when(Boolean(list.length), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Switch agent")
-          .on_click(() => openOverlay({ mod: "boardino-status", kind: "popup", width: 340, height: 332, props: { switcher: true } })))
+          .on_mouse_down("left", (event, cx) => { cx.stop_propagation(); this.openSwitcher(event, list.length); }))
         .child(div().size(6).rounded(3).bg(t.dim)).child(`${list.length} ${list.length === 1 ? "agent" : "agents"}`)
         .when(needs > 0, (el) => el.child(div().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`))))
       .child(div().id("boardino-global-search").size(22).flex().items_center().justify_center().rounded(4)

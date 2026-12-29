@@ -123,6 +123,8 @@ Use **All**, **Chats**, **Epics**, **Tickets**, and **Tasks** to filter results.
 Text queries use Jira's search index. Jira regex checks keys, titles, and
 descriptions on up to 100 recently updated issues.
 
+![Global search results with an arrow pointing to the magnifying glass beside the agent count](docs/boardino-search.png)
+
 ```sh
 ~/.config/boardino/bin/boardino artifact create \
   --key DOC-123 --kind document --title "Design notes" \
